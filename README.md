@@ -219,6 +219,7 @@ bin/hdmi-tv --apply-install-config --username admin --password ... \
   manifest 的 changelog 优先从上一个 Release 的 FPK 读取，避免仓库内基线过期；
 - `scripts/build_fpk.py`：纯 Python 标准库构建器，复刻 `pack_fpk.py` + `fnpack.exe` 的组装/校验逻辑
   （版本、changelog 前缀、`manifest.checksum = md5(app.tgz)`、包内二进制一致性），可在 Linux Runner 上跑；
+  FPK 外层输出为 **gzip 压缩 tar**（文件头 `1f8b08`，与本机 `fnpack.exe` 一致），裸 tar 无法在飞牛安装；
   本机的 `pack_fpk.py` 仍是手动出包入口，两者不会互相触发；
 - 运行时资产不入库：先在本机执行 `python scripts/make_runtime_bundle.py` 生成
   `build/runtime-assets.tar.gz`，再手动上传到名为 `runtime-assets` 的 GitHub Release

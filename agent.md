@@ -79,6 +79,8 @@ python pack_fpk.py tools/note_tmp.txt
   不等价于「助手擅自打包」。
 - `scripts/build_fpk.py` 不依赖 Windows `fnpack.exe`，可在 Linux Runner 构建：
   逐项复刻版本/changelog/`checksum=md5(app.tgz)`/包内二进制大小校验；产物同级写 `.sha256`。
+  **FPK 外层必须是 gzip 压缩 tar（文件头 `1f8b08`，与 `fnpack.exe` 一致）**，
+  裸 tar 会被飞牛判为「不是有效的 fpk 文件」；改打包代码后务必验证文件头。
 - GitHub 仓库必须先手动创建 `runtime-assets` Release 并上传 `runtime-assets.tar.gz`
   （本机 `python scripts/make_runtime_bundle.py` 生成，`app.tgz` 约 190MB 超过单文件限制，不能入库）。
   可用仓库变量 `RUNTIME_ASSET_TAG` / `RUNTIME_ASSET_REPO` 指向别的 tag/仓库。

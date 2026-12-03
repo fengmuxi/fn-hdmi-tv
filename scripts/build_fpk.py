@@ -15,9 +15,11 @@ GitHub Actions 用法（运行时资产从 Release 下载）：
       --changelog-base-fpk prev/hdmi-tv_1.0.41_x86.fpk \
       --out build/hdmi-tv_ci.fpk
 
-FPK 本质是一个普通 tar：外层包含 app.tgz / cmd / config / 图标 / manifest / wizard，
-manifest.checksum = md5(app.tgz)。本脚本复刻 pack_fpk.py + fnpack.exe 的组装与校验，
-但把 Windows 专有的 fnpack.exe 换成纯 Python 实现，因此可在 Linux Runner 上运行。
+FPK 本质是 gzip 压缩的 tar（tar.gz，文件头 1f8b08）：外层包含 app.tgz / cmd /
+config / 图标 / manifest / wizard，manifest.checksum = md5(app.tgz)。本脚本复刻
+pack_fpk.py + fnpack.exe 的组装与校验，但把 Windows 专有的 fnpack.exe 换成纯 Python
+实现，因此可在 Linux Runner 上运行。外层必须用 gzip 压缩，否则飞牛安装报
+「不是有效的 fpk 文件」。
 """
 import argparse
 import gzip
@@ -331,35 +333,40 @@ def write_manifest(assets, stage_dir, version, note, base, checksum):
 
 
 def write_fpks(stage_dir, out_path):
-    """按 fnpack 的条目顺序写外层 tar；app/ 只是中间产物，不能进包。"""
+    """按 fnpack 的条目顺序写外层 gzip 压缩 tar；app/ 只是中间产物，不能进包。
+
+    注意：外层必须是 gzip 压缩 tar（与本机 fnpack.exe 产物一致，文件头 1f8b08），
+    否则飞牛应用中心会报「不是有效的 fpk 文件」。
+    """
     order = ["app.tgz", "cmd", "config", "ICON.PNG", "ICON_256.PNG", "manifest", "wizard"]
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     with open(out_path, "wb") as raw:
-        with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as tar:
-            for rel in order:
-                path = os.path.join(stage_dir, rel)
-                if not os.path.exists(path):
-                    die("组装目录缺少条目: " + rel)
-                if os.path.isdir(path):
-                    # add_tree 只遍历子项，根目录条目要在这里补上（fnpack 包里也有）。
-                    d = tarfile.TarInfo(rel)
-                    d.type = tarfile.DIRTYPE
-                    d.mode = 0o777
-                    d.uid = d.gid = 0
-                    d.uname = d.gname = ""
-                    d.mtime = 0
-                    tar.addfile(d)
-                    add_tree(tar, path, rel, outer=True)
-                    continue
-                ti = tarfile.TarInfo(rel)
-                ti.type = tarfile.REGTYPE
-                ti.size = os.path.getsize(path)
-                ti.mode = 0o666
-                ti.uid = ti.gid = 0
-                ti.uname = ti.gname = ""
-                ti.mtime = 0
-                with open(path, "rb") as f:
-                    tar.addfile(ti, f)
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+            with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as tar:
+                for rel in order:
+                    path = os.path.join(stage_dir, rel)
+                    if not os.path.exists(path):
+                        die("组装目录缺少条目: " + rel)
+                    if os.path.isdir(path):
+                        # add_tree 只遍历子项，根目录条目要在这里补上（fnpack 包里也有）。
+                        d = tarfile.TarInfo(rel)
+                        d.type = tarfile.DIRTYPE
+                        d.mode = 0o777
+                        d.uid = d.gid = 0
+                        d.uname = d.gname = ""
+                        d.mtime = 0
+                        tar.addfile(d)
+                        add_tree(tar, path, rel, outer=True)
+                        continue
+                    ti = tarfile.TarInfo(rel)
+                    ti.type = tarfile.REGTYPE
+                    ti.size = os.path.getsize(path)
+                    ti.mode = 0o666
+                    ti.uid = ti.gid = 0
+                    ti.uname = ti.gname = ""
+                    ti.mtime = 0
+                    with open(path, "rb") as f:
+                        tar.addfile(ti, f)
     log("[打包] FPK = %d bytes" % os.path.getsize(out_path))
     return out_path
 
@@ -369,7 +376,13 @@ def write_fpks(stage_dir, out_path):
 # ---------------------------------------------------------------------------
 
 def verify(fp, binary):
-    with tarfile.open(fp) as t:
+    # 飞牛只接受 gzip 压缩 tar 作为 FPK；裸 tar 会报「不是有效的 fpk 文件」，
+    # 所以必须在构建期就把格式钉死，而不是等安装时才发现。
+    with open(fp, "rb") as f:
+        magic = f.read(2)
+    if magic != b"\x1f\x8b":
+        die("FPK 外层不是 gzip 压缩 tar（文件头 %s，应为 1f8b）" % magic.hex())
+    with tarfile.open(fp, "r:gz") as t:
         names = set(t.getnames())
         required = {"app.tgz", "manifest", "cmd", "config", "wizard",
                     "ICON.PNG", "ICON_256.PNG"}
