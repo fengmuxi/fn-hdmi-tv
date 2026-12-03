@@ -6,7 +6,7 @@
 脚本只读版本不写回；不再接受 --version 覆盖，也不从 dist/ 文件名推断版本。
 
 本机用法（已有 _fpk_work/app.tgz）：
-    python scripts/build_fpk.py --note-file tools/note42.txt
+    python scripts/build_fpk.py --note-file note_tmp.txt   # 临时说明文件，用完即删
 
 GitHub Actions 用法（运行时资产从 Release 下载）：
     python scripts/build_fpk.py \

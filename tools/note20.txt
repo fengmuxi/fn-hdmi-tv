@@ -1,1 +1,0 @@
-修复首启「连接 DevTools 失败: 未找到可用的 DevTools 目标」：attachCDP 对投屏页面目标改为 30s 轮询等待（原逻辑只查一次 Target.getTargets，Chromium 刚启动时初始 page 目标尚未注册进 DevTools 列表即误判失败），轮询耗尽仍无可用目标时用 CDP Target.createTarget 按投屏 URL 主动创建页面再附加（5s 短窗口二次轮询）。本应用不发 X11 键盘输入，无 HDMI 输出场景下 Xorg→Chromium→CDP 全链路可完整走通，「模拟预览」卡片可直接看画面。

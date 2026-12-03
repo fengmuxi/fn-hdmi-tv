@@ -20,6 +20,9 @@
 /prev.fpk
 /release-note.txt
 
+# 出包说明临时文件（长中文说明经 cmd 传参会被截断，写临时文件传路径；用完即删，不入库）
+/tools/note*.txt
+
 # Python 缓存
 __pycache__/
 *.py[cod]

@@ -36,7 +36,7 @@ gofmt -l ./cmd ./internal   # 无输出
 | `_fpk_src/hdmi-tv/` | `pack_fpk.py` 组装出的 fnpack 源目录，**每次打包会被删掉重建** | 不要手工改，改动放 `_fpk_work` |
 | `dist/` | 发布产物 `hdmi-tv_<版本>_x86.fpk`，旧版本全部保留 | 不要删旧版本；它只提供 changelog 历史基线，**不决定版本号**（版本唯一来源 = `tools/version.txt`，当前 `1.0.52`） |
 | `tools/fnpack.exe` | 官方 fnpack 1.2.3，打包用 | 保持可用；`pack_fpk.py` 依赖它 |
-| `tools/note*.txt` | 历次出包的 changelog 说明文本 | 长中文说明经 cmd 传参会被引号截断，**必须写文件再传路径** |
+| `tools/note*.txt` | 出包说明**临时文件**（长中文经 cmd 传参会被截断时才写，用完即删） | 已加入 `.gitignore`，不要入库；changelog 历史从 dist 旧包或 `tools/changelog.txt` 读，不依赖这些文件 |
 | `scripts/version.py` | 版本维护 CLI：`show` / `bump [patch\|minor\|major]` / `set X.Y.Z` / `check` | **每次打包前**用它把版本改到目标值（本地打包与 git 发布打包都要）；打包脚本只读不写回 |
 
 ## 4. 出包流程（唯一推荐方式）
@@ -46,13 +46,15 @@ gofmt -l ./cmd ./internal   # 无输出
 > 不要自动递增版本、不要生成 dist 包、不要写 note 文件。
 
 ```powershell
-# 1) 写说明到 tools/noteNN.txt（NN 顺延），再执行：
-python pack_fpk.py tools/noteNN.txt
-# 等价短说明可直接传参：
+# 0) 打包前先升级版本（本地打包和 git 发布打包都要）：
+python scripts/version.py bump
+# 1) 短说明直接传参：
 python pack_fpk.py "一句话说明"
+# 长中文说明经 cmd 传参会被引号截断，写临时文件传路径（用完删掉，不入库）：
+python pack_fpk.py tools/note_tmp.txt
 ```
 
-脚本固化的五步：版本自增 → `go build` 交叉编译 → 按原包布局组装 `_fpk_src`（manifest 升版并前插 changelog，历史从 dist 累积）→ `fnpack build` 出包 → 校验（版本号/MD5/包内二进制大小一致）后发布到 `dist/`。
+脚本固化的五步：读 `tools/version.txt`（只读不写回）→ `go build` 交叉编译 → 按原包布局组装 `_fpk_src`（manifest 升版并前插 changelog，历史从 dist 累积）→ `fnpack build` 出包 → 校验（版本号/MD5/包内二进制大小一致）后发布到 `dist/`。
 
 规则：
 - **任何打包配置——生命周期脚本（`cmd/`）、`manifest`、图标（`ICON*.PNG`）、
@@ -112,5 +114,5 @@ python pack_fpk.py "一句话说明"
 - [ ] `GOOS=linux GOARCH=amd64 CGO_ENABLED=0`：`go build ./...` + `go vet ./...` 通过，`gofmt -l` 无输出
 - [ ] 未引入 `go.mod` 之外的依赖
 - [ ] 涉及 `_fpk_work/cmd` 脚本接口的改动已核对生命周期脚本
-- [ ] 出包前：说明写入 `tools/noteNN.txt`，`python pack_fpk.py tools/noteNN.txt` 成功且 dist 校验通过
+- [ ] 出包前：先 `python scripts/version.py bump` 升级版本，再 `python pack_fpk.py "说明"` 成功且 dist 校验通过
 - [ ] README 若与现状不符，同步更新

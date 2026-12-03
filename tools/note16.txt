@@ -1,1 +1,0 @@
-修复缺 xkbcomp 时 Xorg 核心键盘初始化 fatal（sh: /usr/bin/xkbcomp: not found → Failed to activate virtual core keyboard）：xorg.conf 的 Extensions 区禁用 XKEYBOARD 扩展（支持的 Xorg 构建下不再调用 xkbcomp），安装/升级期再落地零依赖 shell 桩到 /usr/bin/xkbcomp 兜底（桩带标识 hdmi-tv-xkbcomp-stub，卸载按标识清除、绝不误删系统自带真 xkbcomp）；面板诊断新增 xkbcomp 检查项，Xorg 崩溃日志可归类出「核心键盘初始化失败」。
