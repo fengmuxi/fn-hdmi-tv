@@ -1,0 +1,7 @@
+#!/bin/bash
+# 应用设置变更前：备份当前配置。
+LOG_FILE="${TRIM_PKGVAR}/install.log"
+if [ -f "${TRIM_PKGVAR}/config.json" ]; then
+  cp "${TRIM_PKGVAR}/config.json" "${TRIM_PKGVAR}/config.json.bak" 2>/dev/null
+fi
+exit 0

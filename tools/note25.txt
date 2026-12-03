@@ -1,0 +1,1 @@
+修复未接 HDMI 时模拟预览无画面（fnOS 网关可能拦截 WebSocket 升级，画面通道 /api/preview/stream 不通）：新增普通 HTTP 轮询兜底端点 GET /api/preview/frame（X-Frame-Seq 条件轮询，画面静止时 304 零流量；204=首帧未到；200=JPEG 帧），POST /api/preview/stop 显式停止截图循环；面板在「开始预览」后 WS 被拦截/断开时自动降级为 1s 轮询出画面（状态显示「轮询中」），WS 可用时自动让路。至此未接 HDMI 场景下模拟预览与遥控/触控操作均可脱离物理 HDMI 使用（画面来自 Chromium 在 :99 的渲染 + CDP 截图，HDMI 仅是输出到电视的出口）。

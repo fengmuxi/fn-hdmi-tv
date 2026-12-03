@@ -1,0 +1,38 @@
+# 本地构建产物
+/bin/
+/build/
+/dist/
+/_fpk_src/
+/hdmi-tv
+/hdmi-tv.fpk
+
+# 官方打包工具（Windows 二进制，本机出包需要；CI 用 scripts/build_fpk.py 不依赖）
+/tools/fnpack.exe
+
+# 运行时大文件（CI 从 runtime-assets Release 下载，不入库）
+/_fpk_work/app.tgz
+/_fpk_work/hdmi-tv.tar
+/_fpk_work/bin/hdmi-tv
+
+# CI 临时下载目录
+/.ci-runtime/
+/.ci-prev/
+/prev.fpk
+/release-note.txt
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 本地工具缓存 / 上传临时文件
+/.agnes/
+
+# 本地 AI 工作记录（开发笔记，非项目源码）
+/.workbuddy/
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

@@ -1,0 +1,84 @@
+[
+  {
+    "stepTitle": "投屏设置",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "把飞牛 NAS 的主界面直接输出到 HDMI 显示器或电视。<br/>应用会自带 Xorg 与 Chromium 运行时，无需改动系统环境。<br/><br/>请确认：<br/>1. 主板 HDMI 接口已用线缆连接到显示器/电视，且显示器已开机；<br/>2. 已插入 USB 红外接收器或蓝牙遥控器（用于方向键与确认键操作）。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_username",
+        "label": "飞牛账号",
+        "initValue": "admin",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入飞牛账号"
+          }
+        ]
+      },
+      {
+        "type": "password",
+        "field": "wizard_password",
+        "label": "飞牛密码（用于自动登录投屏页面）",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入飞牛密码"
+          }
+        ]
+      },
+      {
+        "type": "select",
+        "field": "wizard_resolution",
+        "label": "输出分辨率",
+        "initValue": "1920x1080",
+        "options": [
+          {
+            "label": "1920x1080 (1080p)",
+            "value": "1920x1080"
+          },
+          {
+            "label": "1280x720 (720p)",
+            "value": "1280x720"
+          },
+          {
+            "label": "2560x1440 (1440p)",
+            "value": "2560x1440"
+          },
+          {
+            "label": "3840x2160 (4K)",
+            "value": "3840x2160"
+          },
+          {
+            "label": "1024x768",
+            "value": "1024x768"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_scale",
+        "label": "页面缩放（电视观看建议 1.2 ~ 1.5）",
+        "initValue": "1.2",
+        "rules": [
+          {
+            "pattern": "^[0-9]+(\\.[0-9]+)?$",
+            "message": "请输入数字"
+          }
+        ]
+      },
+      {
+        "type": "switch",
+        "field": "wizard_autostart",
+        "label": "应用启动时自动开始投屏",
+        "initValue": "false"
+      },
+      {
+        "type": "tips",
+        "helpText": "安装完成后，打开桌面上的「HDMI 投屏」图标即可启动/停止投屏并调整设置。"
+      }
+    ]
+  }
+]

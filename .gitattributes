@@ -1,0 +1,13 @@
+# Linux 上执行的脚本和 fnOS 包配置必须保持 LF，避免 CRLF 破坏 shebang / 配置解析
+_fpk_work/cmd/* text eol=lf
+_fpk_work/bin/*.sh text eol=lf
+_fpk_work/config/* text eol=lf
+_fpk_work/wizard/* text eol=lf
+_fpk_work/manifest text eol=lf
+_fpk_work/runtime_xkbcomp/*.sh text eol=lf
+_fpk_work/runtime/chrome/*.deps text eol=lf
+scripts/*.py text eol=lf
+pack_fpk.py text eol=lf
+
+# 其余文件按平台默认处理
+* text=auto

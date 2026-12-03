@@ -1,0 +1,96 @@
+name: 构建 FPK
+
+# 分支 push / PR / 手动触发：只构建并把 .fpk 作为 Actions 产物上传，不发布 Release。
+# 运行时资产（_fpk_work/app.tgz，约 190MB，超过 GitHub 单文件限制）需要先手动上传到
+# 名为 runtime-assets 的 Release；仓库变量 RUNTIME_ASSET_TAG / RUNTIME_ASSET_REPO 可覆盖位置和仓库。
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: '本次更新说明（留空则记为未注明改动）'
+        required: false
+        type: string
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  RUNTIME_REPO: ${{ vars.RUNTIME_ASSET_REPO || github.repository }}
+  RUNTIME_TAG: ${{ vars.RUNTIME_ASSET_TAG || 'runtime-assets' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: true
+
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+
+      - name: 源码静态检查
+        run: |
+          set -euo pipefail
+          go vet ./...
+          test -z "$(gofmt -l ./cmd ./internal)"
+
+      - name: 下载运行时资产包
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p .ci-runtime
+          gh release download "$RUNTIME_TAG" --repo "$RUNTIME_REPO" \
+            --pattern 'runtime-assets.tar.gz' --dir .ci-runtime
+          test -s .ci-runtime/runtime-assets.tar.gz
+
+      - name: 读取发布版本
+        id: ver
+        run: |
+          set -euo pipefail
+          V=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); from version_util import read_release_version; print(read_release_version("tools/version.txt"))')
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "构建版本（来自 tools/version.txt）: $V"
+
+      - name: 构建 FPK
+        env:
+          FPK_NOTE: ${{ inputs.note }}
+        run: |
+          set -euo pipefail
+          python3 scripts/build_fpk.py \
+            --runtime-bundle .ci-runtime/runtime-assets.tar.gz \
+            --out build/hdmi-tv_ci.fpk
+
+      - name: 校验产物
+        run: |
+          set -euo pipefail
+          test -s build/hdmi-tv_ci.fpk
+          python3 - <<'PY'
+          import re
+          import tarfile
+
+          with tarfile.open('build/hdmi-tv_ci.fpk') as t:
+              manifest = t.extractfile('manifest').read().decode('utf-8')
+          version = re.search(r'^\s*version\s*=\s*(\S+)', manifest, re.M).group(1)
+          checksum = re.search(r'^\s*checksum\s*=\s*(\S+)', manifest, re.M).group(1)
+          print('FPK version:', version)
+          print('app.tgz md5:', checksum)
+          PY
+
+      - name: 上传 FPK 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: hdmi-tv-fpk-ci
+          path: |
+            build/hdmi-tv_ci.fpk
+            build/hdmi-tv_ci.fpk.sha256
+          if-no-files-found: error

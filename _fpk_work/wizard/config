@@ -1,0 +1,76 @@
+[
+  {
+    "stepTitle": "投屏设置",
+    "items": [
+      {
+        "type": "text",
+        "field": "wizard_username",
+        "label": "飞牛账号",
+        "initValue": "admin",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入飞牛账号"
+          }
+        ]
+      },
+      {
+        "type": "password",
+        "field": "wizard_password",
+        "label": "飞牛密码",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入飞牛密码"
+          }
+        ]
+      },
+      {
+        "type": "select",
+        "field": "wizard_resolution",
+        "label": "输出分辨率",
+        "initValue": "1920x1080",
+        "options": [
+          {
+            "label": "1920x1080 (1080p)",
+            "value": "1920x1080"
+          },
+          {
+            "label": "1280x720 (720p)",
+            "value": "1280x720"
+          },
+          {
+            "label": "2560x1440 (1440p)",
+            "value": "2560x1440"
+          },
+          {
+            "label": "3840x2160 (4K)",
+            "value": "3840x2160"
+          },
+          {
+            "label": "1024x768",
+            "value": "1024x768"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_scale",
+        "label": "页面缩放",
+        "initValue": "1.2",
+        "rules": [
+          {
+            "pattern": "^[0-9]+(\\.[0-9]+)?$",
+            "message": "请输入数字"
+          }
+        ]
+      },
+      {
+        "type": "switch",
+        "field": "wizard_autostart",
+        "label": "应用启动时自动开始投屏",
+        "initValue": "false"
+      }
+    ]
+  }
+]

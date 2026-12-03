@@ -1,0 +1,48 @@
+#!/bin/bash
+# 卸载后：清理运行时数据，并把虚拟终端权限恢复成系统默认值。
+LOG_FILE="${TRIM_PKGVAR}/install.log"
+
+log_msg() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"
+}
+
+# 安装时把 /dev/tty* 从 0620 放宽到 0660，卸载时还原，别给系统留下多余的权限。
+if [ "$(id -u)" = "0" ]; then
+  rm -f /etc/udev/rules.d/99-hdmi-tv-vt.rules 2>/dev/null
+  for vt in /dev/tty0 /dev/tty[1-9] /dev/tty[1-5][0-9] /dev/tty6[0-3]; do
+    [ -c "${vt}" ] && chmod 0620 "${vt}" 2>/dev/null
+  done
+  command -v udevadm >/dev/null 2>&1 && udevadm control --reload-rules >/dev/null 2>&1
+  log_msg "已移除 udev 规则并把 /dev/tty* 恢复为 0620"
+fi
+
+# 安装/升级时落地过 xkbcomp（/usr/bin/xkbcomp 带标识 hdmi-tv-xkbcomp，
+# 1.0.17 为 wrapper、1.0.16 为桩，两个标识都以此前缀），卸载时只删自己装的；
+# 系统自带的真 xkbcomp 不含该标识，绝不误删。
+if [ "$(id -u)" = "0" ] && [ -f /usr/bin/xkbcomp ] && grep -q 'hdmi-tv-xkbcomp' /usr/bin/xkbcomp 2>/dev/null; then
+  rm -f /usr/bin/xkbcomp
+  log_msg "已移除本应用落地的 /usr/bin/xkbcomp"
+fi
+
+# 安装/升级时本应用创建的 xkb 数据备份（/usr/share/X11/xkb，带
+# .hdmi-tv-xkb 标记）与编译缓存目录（/var/lib/xkb，带 .hdmi-tv-created 标记），
+# 卸载时一并清理，不留系统垃圾。系统自带的同名目录/无标记目录绝不动。
+if [ "$(id -u)" = "0" ]; then
+  if [ -f /usr/share/X11/xkb/.hdmi-tv-xkb ]; then
+    rm -rf /usr/share/X11/xkb
+    log_msg "已移除本应用创建的 /usr/share/X11/xkb 数据备份"
+  fi
+  if [ -f /var/lib/xkb/.hdmi-tv-created ]; then
+    rm -rf /var/lib/xkb
+    log_msg "已移除本应用创建的 /var/lib/xkb 编译缓存目录"
+  fi
+  # deploy.sh 写的定位 marker（固定位置 + 应用目录内），一并清理
+  rm -f /usr/local/share/hdmi-tv/xkbcomp-base 2>/dev/null
+  rmdir /usr/local/share/hdmi-tv 2>/dev/null
+  if [ -f /usr/lib/X11/.hdmi-tv-xkb-symlink ]; then
+    rm -f /usr/lib/X11/xkb /usr/lib/X11/.hdmi-tv-xkb-symlink 2>/dev/null
+  fi
+fi
+
+log_msg "卸载清理完成"
+exit 0

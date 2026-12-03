@@ -1,0 +1,8 @@
+#!/bin/bash
+# 升级前：备份现有配置，升级失败时可回滚。
+LOG_FILE="${TRIM_PKGVAR}/install.log"
+if [ -f "${TRIM_PKGVAR}/config.json" ]; then
+  cp "${TRIM_PKGVAR}/config.json" "${TRIM_PKGVAR}/config.json.bak" 2>/dev/null
+  echo "$(date '+%Y-%m-%d %H:%M:%S') - 已备份配置" >> "${LOG_FILE}"
+fi
+exit 0

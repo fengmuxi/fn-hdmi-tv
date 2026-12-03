@@ -1,0 +1,45 @@
+#!/bin/bash
+# 安装前检查：确认运行环境具备 HDMI 输出条件。
+#
+# 这里只做检查与提示，不修改系统。真正缺少驱动时，
+# 投屏会在启动时给出明确错误，不会静默失败。
+
+LOG_FILE="${TRIM_PKGVAR}/install.log"
+mkdir -p "${TRIM_PKGVAR}"
+
+log_msg() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"
+}
+
+log_msg "检查 HDMI 输出环境"
+
+# 1. DRM 设备节点。
+if ls /dev/dri/card* > /dev/null 2>&1; then
+  log_msg "检测到 DRM 设备: $(ls /dev/dri/card* | tr '\n' ' ')"
+else
+  log_msg "警告：未检测到 /dev/dri/card*，内核可能缺少显卡驱动，投屏将不可用"
+fi
+
+# 2. HDMI 插头状态。
+CONNECTED=0
+for status_file in /sys/class/drm/card*-*/status; do
+  [ -f "${status_file}" ] || continue
+  name="$(basename "$(dirname "${status_file}")")"
+  state="$(cat "${status_file}" 2>/dev/null)"
+  log_msg "接口 ${name}: ${state}"
+  [ "${state}" = "connected" ] && CONNECTED=$((CONNECTED + 1))
+done
+
+if [ "${CONNECTED}" -eq 0 ]; then
+  log_msg "提示：未检测到已连接的显示接口，请确认 HDMI 线与显示器已接好"
+fi
+
+# 3. 输入设备（遥控器）。
+if [ -d /dev/input ]; then
+  COUNT=$(ls /dev/input/event* 2>/dev/null | wc -l)
+  log_msg "检测到 ${COUNT} 个输入设备"
+else
+  log_msg "警告：/dev/input 不存在，遥控器将不可用"
+fi
+
+exit 0

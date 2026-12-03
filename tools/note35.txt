@@ -1,0 +1,1 @@
+修复面板「发送」文字无效、画面里打不进字：旧的文本注入用的是 Input.dispatchKeyEvent 的 rawKeyDown + text 逐字符发送，而 CDP 的 rawKeyDown 按定义不产生字符（本地实测：同一输入框 rawKeyDown 后内容仍为空，insertText 后立刻变为「中文abc123」）。本版改为 Input.insertText（等价输入法上屏，中文/emoji 都能打），内核不支持时自动回落到 keyDown+keyUp（实测可插入字符）；发送前先检查 document.activeElement 是否为输入框/文本域/可编辑区，没有焦点直接返回「请先在画面上点一下要输入的框」，不再静默失败；面板发送失败时保留已输入的文字，重试不用重新打字。

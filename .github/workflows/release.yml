@@ -1,0 +1,149 @@
+name: 发布 Release
+
+# 推送 vX.Y.Z tag 或手动指定 tag 时：构建 FPK → 创建/更新 GitHub Release → 上传 .fpk 与 .sha256。
+# 发布说明：优先使用 workflow_dispatch 的 note；否则取上一个 v* tag 到当前 tag 的提交标题。
+# tag 仅作触发：其版本必须与 tools/version.txt 一致，版本唯一来源是该文件。
+# changelog 历史：优先从上一个 Release 的 FPK manifest 读取，避免仓库内静态基线过期。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 tag，例如 v1.0.42'
+        required: true
+        type: string
+      note:
+        description: '发布说明（留空则从 git log 生成）'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  RUNTIME_REPO: ${{ vars.RUNTIME_ASSET_REPO || github.repository }}
+  RUNTIME_TAG: ${{ vars.RUNTIME_ASSET_TAG || 'runtime-assets' }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: true
+
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+
+      - name: 解析版本并生成发布说明
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_NOTE: ${{ inputs.note }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          VERSION="${TAG#v}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tag 必须是 vX.Y.Z，实际是: $TAG" >&2
+            exit 1
+          fi
+          VERSION_FILE=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); from version_util import read_release_version; print(read_release_version("tools/version.txt"))')
+          if [ "$VERSION" != "$VERSION_FILE" ]; then
+            echo "tag 版本 $VERSION 与 tools/version.txt ($VERSION_FILE) 不一致，请对齐后再发布" >&2
+            exit 1
+          fi
+
+          PREV=$(git tag --list 'v*' --sort=-version:refname | grep -v "^${TAG}$" | head -n 1 || true)
+
+          if [ -n "$INPUT_NOTE" ]; then
+            printf '%s\n' "$INPUT_NOTE" > release-note.txt
+          elif git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && [ -n "$PREV" ]; then
+            git log --pretty=format:'- %s' "$PREV..$TAG" > release-note.txt || true
+            if [ ! -s release-note.txt ]; then
+              echo '- 常规修复与优化' > release-note.txt
+            fi
+          else
+            echo '- 首个自动发布版本' > release-note.txt
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prev=$PREV" >> "$GITHUB_OUTPUT"
+          echo "发布版本: $VERSION，上一个 tag: ${PREV:-无}"
+
+      - name: 下载运行时资产包
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p .ci-runtime
+          gh release download "$RUNTIME_TAG" --repo "$RUNTIME_REPO" \
+            --pattern 'runtime-assets.tar.gz' --dir .ci-runtime
+          test -s .ci-runtime/runtime-assets.tar.gz
+
+      - name: 下载上一版 FPK 作为 changelog 基线
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PREV="${{ steps.meta.outputs.prev }}"
+          if [ -z "$PREV" ]; then
+            echo "没有上一版 tag，使用 tools/changelog.txt"
+            exit 0
+          fi
+          mkdir -p .ci-prev
+          if gh release download "$PREV" --repo "$GITHUB_REPOSITORY" \
+              --pattern 'hdmi-tv_*_x86.fpk' --dir .ci-prev; then
+            PREV_FPK=$(find .ci-prev -name 'hdmi-tv_*_x86.fpk' -print -quit)
+            if [ -n "$PREV_FPK" ]; then
+              cp "$PREV_FPK" prev.fpk
+              echo "CHANGELOG_BASE_FPK=prev.fpk" >> "$GITHUB_ENV"
+              echo "changelog 基线: $PREV_FPK"
+              exit 0
+            fi
+          fi
+          echo "上一版 Release 资产不可用，回退 tools/changelog.txt"
+
+      - name: 构建 FPK
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.meta.outputs.version }}"
+          EXTRA_ARGS=""
+          if [ -n "${CHANGELOG_BASE_FPK:-}" ]; then
+            EXTRA_ARGS="--changelog-base-fpk $CHANGELOG_BASE_FPK"
+          fi
+          python3 scripts/build_fpk.py \
+            --runtime-bundle .ci-runtime/runtime-assets.tar.gz \
+            --note-file release-note.txt \
+            --out "build/hdmi-tv_${VERSION}_x86.fpk" \
+            $EXTRA_ARGS
+
+      - name: 创建或更新 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          FPK="build/hdmi-tv_${VERSION}_x86.fpk"
+          SHA="${FPK}.sha256"
+          TITLE="HDMI 投屏 ${VERSION}"
+          test -s "$FPK"
+          test -s "$SHA"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$FPK" "$SHA" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file release-note.txt
+            echo "已更新 Release: $TAG"
+          else
+            gh release create "$TAG" "$FPK" "$SHA" \
+              --title "$TITLE" --notes-file release-note.txt
+            echo "已创建 Release: $TAG"
+          fi

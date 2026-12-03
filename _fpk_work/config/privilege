@@ -1,0 +1,14 @@
+{
+  "defaults":
+  {
+    "run-as": "package"
+  },
+  "username": "hdmitv",
+  "groupname": "hdmitv",
+  "join-groups":
+  [
+    "video",
+    "tty",
+    "input"
+  ]
+}

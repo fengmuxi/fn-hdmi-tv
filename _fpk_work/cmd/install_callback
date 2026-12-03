@@ -1,0 +1,243 @@
+#!/bin/bash
+# 安装后初始化：准备运行目录、写入初始配置、自检内置运行时。
+#
+# 注意：本脚本必须始终以 exit 0 结束。安装流程中任何一项失败都只记录到
+# install.log，不能把整个安装判定为失败——否则用户只会看到「安装失败」，
+# 却拿不到可执行的原因。
+
+LOG_FILE="${TRIM_PKGVAR}/install.log"
+APPDEST="${TRIM_APPDEST:-/var/apps/hdmi-tv/target}"
+
+log_msg() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"
+}
+
+mkdir -p "${TRIM_PKGVAR}/chrome-profile" "${TRIM_PKGVAR}/xorg" "${TRIM_PKGVAR}/fontconfig"
+chmod 700 "${TRIM_PKGVAR}/chrome-profile" 2>/dev/null
+
+# 清理上次运行遗留的网关 Socket，避免新进程监听失败。
+rm -f "${APPDEST}/app.sock" 2>/dev/null
+
+# ---------------------------------------------------------------------------
+# 1. 内置运行时自检
+# ---------------------------------------------------------------------------
+# 应用不在系统里安装任何软件包，Xorg / Chromium / 字体 / 私有库全部来自包内
+# runtime/。这一步只做检查与记录：缺文件时明确告诉用户在哪个路径缺了什么，
+# 而不是等到点「开始投屏」时才失败。
+MISSING=""
+for f in "runtime/xorg/bin/Xorg" "runtime/chrome/chrome"; do
+  [ -x "${APPDEST}/${f}" ] || MISSING="${MISSING} ${f}"
+done
+for d in "runtime/lib" "runtime/fonts/fonts"; do
+  [ -d "${APPDEST}/${d}" ] || MISSING="${MISSING} ${d}/"
+done
+
+if [ -n "${MISSING}" ]; then
+  log_msg "严重警告：安装包内缺少运行时组件:${MISSING}"
+  log_msg "该安装包不完整（内置 Xorg/Chromium 未打包），启动投屏必定失败，请换用完整安装包"
+  echo "安装包内缺少运行时组件:${MISSING}" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+else
+  log_msg "运行时自检通过：Xorg / Chromium / 私有库 / 字体均已就位"
+  # amixer 是可选的：缺了照样能出声，只是面板上调不了音量、
+  # 也不会自动解除 HDMI 的默认静音。
+  [ -x "${APPDEST}/runtime/bin/amixer" ] || log_msg "提示：未打包 amixer，音量控制不可用（声音不受影响）"
+  chmod +x "${APPDEST}/runtime/xorg/bin/Xorg" "${APPDEST}/runtime/chrome/chrome" 2>/dev/null
+  chmod +x "${APPDEST}/runtime/bin/amixer" 2>/dev/null
+  # Chromium 会拉起同目录的 chrome_crashpad_handler 等辅助进程。
+  chmod +x "${APPDEST}"/runtime/chrome/chrome_* 2>/dev/null
+fi
+
+# ---------------------------------------------------------------------------
+# 2. 遥控器权限
+# ---------------------------------------------------------------------------
+# /dev/input/event* 属于 input 组。Debian 系默认没有 input 组，因此不能把它写进
+# config/privilege 的 join-groups —— 组不存在会让整个安装被拒绝。
+# 这里在安装时按实际情况补：系统有 input 组就把运行用户加进去，没有就写日志提示。
+RUN_USER="${TRIM_USERNAME:-hdmitv}"
+if [ "$(id -u)" = "0" ] && getent group input >/dev/null 2>&1; then
+  if command -v usermod >/dev/null 2>&1 && id "${RUN_USER}" >/dev/null 2>&1; then
+    if usermod -aG input "${RUN_USER}" 2>>"${LOG_FILE}"; then
+      log_msg "已将运行用户 ${RUN_USER} 加入 input 组，遥控器可用"
+    else
+      log_msg "把 ${RUN_USER} 加入 input 组失败，遥控器可能不可用"
+    fi
+  fi
+else
+  log_msg "系统没有 input 组：遥控器需要在应用设置里手动授权 /dev/input（见 README 排障）"
+fi
+
+# ---------------------------------------------------------------------------
+# 2.1 虚拟终端权限
+# ---------------------------------------------------------------------------
+# Debian 系 /dev/tty1 是 crw--w---- root:tty（0620）：tty 组只有**写**权限。
+# 而 Xorg 在 xf86OpenConsole() 里用 open("/dev/ttyN", O_RDWR) 打开 VT，
+# 组只有写权限时必然 EACCES —— 于是「把用户加进 tty 组」并没能解决问题，
+# 启动只得到一句「等待显示 :99 就绪超时」。这里给组补上读权限，并用 udev
+# 规则固化，避免重启后又被恢复成 0620。
+fix_vt_perms() {
+  if [ "$(id -u)" != "0" ]; then
+    log_msg "非 root 运行，跳过虚拟终端权限修正（需执行 sudo chmod 660 /dev/tty0 /dev/tty1）"
+    return 0
+  fi
+
+  local changed=0 vt
+  for vt in /dev/tty0 /dev/tty[1-9] /dev/tty[1-5][0-9] /dev/tty6[0-3]; do
+    [ -e "${vt}" ] || continue
+    chown root:tty "${vt}" 2>/dev/null
+    if chmod 0660 "${vt}" 2>/dev/null; then
+      changed=$((changed + 1))
+    fi
+  done
+  log_msg "虚拟终端权限已放开（${changed} 个节点）：$(ls -l /dev/tty0 /dev/tty1 2>/dev/null | tr '\n' ' ')"
+
+  if [ -d /etc/udev/rules.d ]; then
+    if cat > /etc/udev/rules.d/99-hdmi-tv-vt.rules <<'RULE' 2>/dev/null
+# 由 HDMI 投屏应用写入：Xorg 需要读写虚拟终端，而 tty 组默认只有写权限（0620）。
+SUBSYSTEM=="tty", KERNEL=="tty[0-9]*", GROUP="tty", MODE="0660"
+RULE
+    then
+      command -v udevadm >/dev/null 2>&1 && udevadm control --reload-rules >/dev/null 2>&1
+      log_msg "已写入 udev 规则 99-hdmi-tv-vt.rules，重启后仍然生效"
+    else
+      log_msg "警告：写入 udev 规则失败，重启后虚拟终端会恢复为 0620，投屏可能再次失败"
+    fi
+  else
+    log_msg "提示：系统没有 /etc/udev/rules.d，虚拟终端权限只在本次开机有效（重启后需重新安装或手动 chmod 660 /dev/tty0 /dev/tty1）"
+  fi
+}
+
+fix_vt_perms
+
+# ---------------------------------------------------------------------------
+# 2.2 设备权限快照
+# ---------------------------------------------------------------------------
+# 应用以专用用户运行，Xorg 需要同时拿到 /dev/dri（video 组）和
+# /dev/ttyN（tty 组，且**能读**）的权限，缺一个就会在「点启动」时失败。
+# 这里把身份与设备权限记进 install.log —— 真机出问题时，只看这一段就能
+# 判断是「组没生效」还是「设备本身不存在」。
+#
+# 注意：安装脚本本身以 root 运行，用 [ -r ] 判断永远为真，所以这里看的是
+# 权限位（stat -c %A 的第 5-7 位是属组权限），别用 root 的可达性下结论。
+group_rw() {
+  local perm
+  perm="$(stat -c '%A' "$1" 2>/dev/null)"
+  case "${perm:4:3}" in
+    rw*|rwx) return 0 ;;
+  esac
+  return 1
+}
+
+log_msg "运行身份: $(id 2>&1 | tr '\n' ' ')"
+if [ -e /dev/dri/card0 ]; then
+  log_msg "显卡节点: $(ls -l /dev/dri/card0 2>&1)"
+  group_rw /dev/dri/card0 || log_msg "警告：/dev/dri/card0 的属组没有读写权限，投屏会失败（需要 video 组）"
+else
+  log_msg "警告：没有 /dev/dri/card0，未检测到显卡设备"
+fi
+for vt in /dev/tty0 /dev/tty1; do
+  if [ -e "${vt}" ]; then
+    log_msg "虚拟终端: $(ls -l "${vt}" 2>&1)"
+    group_rw "${vt}" && log_msg "虚拟终端 ${vt} 属组可读写，Xorg 可以正常接管"
+  fi
+done
+
+# ---------------------------------------------------------------------------
+# 2.3 xkbcomp 落地（Xorg 硬编码调用 /usr/bin/xkbcomp）
+# ---------------------------------------------------------------------------
+# 包内 Xorg（bookworm 21.1.7）启动时初始化核心键盘，硬编码调 /usr/bin/xkbcomp。
+# 无头 fnOS NAS 没装 xkbcomp 会 fatal：
+#   sh: 1: /usr/bin/xkbcomp: not found
+#   (EE) Failed to activate virtual core keyboard: 2
+# 1.0.16 日志实测证明 xorg.conf 的 Extensions "XKEYBOARD" "Disable" 对这份
+# Xorg 无效（Xorg 仍会调用 xkbcomp），唯一可靠修复就是让 /usr/bin/xkbcomp
+# 真实存在且能编译 keymap。本应用随包带来真 xkbcomp（runtime/xkbcomp/）+
+# 唯一缺失的 libxkbfile.so.1 + 部署脚本 deploy.sh，由安装期（root）跑
+# deploy.sh 落地一个 wrapper 到 /usr/bin/xkbcomp：优先调真 xkbcomp（-R 指向
+# 包内 xkb 数据）编译真实 keymap，失败退化为写最小 keymap 兜底。
+# wrapper 第 2 行带标识 hdmi-tv-xkbcomp：卸载时据此判断，绝不误删系统自带
+# 真实 xkbcomp；系统已有非本应用 xkbcomp 时 deploy.sh 直接保持不动。
+install_xkbcomp() {
+  local deploy="${APPDEST}/runtime/xkbcomp/deploy.sh"
+  if [ ! -f "${deploy}" ]; then
+    log_msg "警告：包内 ${deploy} 缺失，无法落地 /usr/bin/xkbcomp（Xorg 核心键盘步骤可能失败）"
+    return 0
+  fi
+  if [ "$(id -u)" != "0" ]; then
+    log_msg "提示：安装期非 root，未能落地 /usr/bin/xkbcomp；请手动执行：sudo sh ${deploy}"
+    return 0
+  fi
+  if sh "${deploy}" >>"${LOG_FILE}" 2>&1; then
+    log_msg "xkbcomp wrapper 已落地 /usr/bin/xkbcomp（deploy.sh 执行成功）"
+  else
+    log_msg "警告：deploy.sh 执行失败（rc=$?），/usr/bin/xkbcomp 可能未就位"
+  fi
+  # 终检
+  if [ -x /usr/bin/xkbcomp ]; then
+    if grep -q 'hdmi-tv-xkbcomp' /usr/bin/xkbcomp 2>/dev/null; then
+      log_msg "/usr/bin/xkbcomp 已就位（本应用 wrapper）"
+    else
+      log_msg "/usr/bin/xkbcomp 已就位（系统自带），保持不动"
+    fi
+  else
+    log_msg "警告：/usr/bin/xkbcomp 仍缺失，请手动执行：sudo sh ${deploy}"
+  fi
+}
+install_xkbcomp
+
+# ---------------------------------------------------------------------------
+# 3. 写入初始配置并应用向导设置
+# ---------------------------------------------------------------------------
+CONFIG_FILE="${TRIM_PKGVAR}/config.json"
+
+if [ ! -f "${CONFIG_FILE}" ]; then
+  cat > "${CONFIG_FILE}" <<'JSON'
+{
+  "targetUrl": "",
+  "httpPort": 5666,
+  "httpsPort": 5667,
+  "useHttps": false,
+  "resolution": "1920x1080",
+  "refreshRate": 60,
+  "scaleFactor": 1.0,
+  "fullscreen": true,
+  "username": "",
+  "password": "",
+  "autoLogin": true,
+  "remoteDevice": "",
+  "remoteGrab": true,
+  "cursorSpeed": 24,
+  "audioEnabled": true,
+  "audioDevice": "auto",
+  "audioVolume": 100,
+  "autoStart": false,
+  "keepAlive": true,
+  "debug": false
+}
+JSON
+fi
+
+# 应用向导值。向导字段名即环境变量名。
+CONFIG_USERNAME="${wizard_username:-}"
+CONFIG_PASSWORD="${wizard_password:-}"
+CONFIG_RESOLUTION="${wizard_resolution:-}"
+CONFIG_SCALE="${wizard_scale:-}"
+CONFIG_AUTOSTART="${wizard_autostart:-}"
+
+if [ -x "${APPDEST}/bin/hdmi-tv" ] && { [ -n "${CONFIG_USERNAME}" ] || [ -n "${CONFIG_RESOLUTION}" ]; }; then
+  "${APPDEST}/bin/hdmi-tv" --apply-install-config \
+    --username "${CONFIG_USERNAME}" \
+    --password "${CONFIG_PASSWORD}" \
+    --resolution "${CONFIG_RESOLUTION}" \
+    --scale "${CONFIG_SCALE}" \
+    --autostart "${CONFIG_AUTOSTART}" \
+    --config "${CONFIG_FILE}" >> "${LOG_FILE}" 2>&1
+  if [ "$?" -ne 0 ]; then
+    log_msg "写入向导配置失败，已保留默认配置"
+  fi
+elif [ ! -x "${APPDEST}/bin/hdmi-tv" ]; then
+  log_msg "严重警告：守护进程缺失 ${APPDEST}/bin/hdmi-tv"
+fi
+
+chmod 600 "${CONFIG_FILE}" 2>/dev/null
+log_msg "安装初始化完成"
+exit 0

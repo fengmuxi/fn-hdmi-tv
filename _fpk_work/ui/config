@@ -1,0 +1,20 @@
+{
+  ".url":
+  {
+    "hdmi-tv.main":
+    {
+      "title": "HDMI 投屏",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/hdmi-tv",
+      "gatewaySocket": "app.sock",
+      "url": "/app/hdmi-tv/",
+      "allUsers": false,
+      "control":
+      {
+        "accessPerm": "editable"
+      }
+    }
+  }
+}

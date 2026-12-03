@@ -1,0 +1,16 @@
+appname                    = hdmi-tv
+version                    = 1.0.11
+display_name               = HDMI 投屏
+desc                       = 把飞牛 NAS 的 Web 主界面直接通过 HDMI 输出到显示器或电视，并支持遥控器操作。应用内可一键启动/停止投屏，可配置分辨率、缩放、自动登录与遥控器设备。新安装的应用图标会实时显示，无需重新设计。
+platform                   = x86
+source                     = thirdparty
+maintainer                 = 风沐曦
+distributor                = 风沐曦
+os_min_version             = 1.1.8
+ctl_stop                   = true
+desktop_uidir              = ui
+desktop_applaunchname      = hdmi-tv.main
+checkport                  = false
+disable_authorization_path = false
+changelog                  = 1.0.11：修掉「鼠标箭头和点击落点对不上」——页面缩放（默认 1.2）会给页面根节点加 style.zoom，根节点里的固定定位元素跟着整体放大，注入的虚拟光标用 translate(x,y) 画出来落在 x×缩放、y×缩放，而真正的点击落点仍然是 x、y，所以指针总是朝右下偏、偏的倍数正好等于缩放系数；现在画指针前先把根节点的实际缩放系数除掉，红圈与落点完全重合；子窗口（iframe）里的坐标换算也从 screenX/Y 改成 clientX/Y 加 frame 偏移，避免跨窗口再偏一次；同时去掉指针的边界夹取，鼠标可以移出画面（面板里的指针坐标会跟着跑到画面之外），移回来即恢复。
+checksum                   = cf052b62d21d979d670d27cefc8afdc0

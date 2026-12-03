@@ -1,0 +1,17 @@
+#!/bin/bash
+# 应用设置变更后：把向导设置写入配置。
+LOG_FILE="${TRIM_PKGVAR}/install.log"
+CONFIG_FILE="${TRIM_PKGVAR}/config.json"
+
+if [ -n "${wizard_username}" ] || [ -n "${wizard_resolution}" ]; then
+  "${TRIM_APPDEST}/bin/hdmi-tv" --apply-install-config \
+    --username "${wizard_username}" \
+    --password "${wizard_password}" \
+    --resolution "${wizard_resolution}" \
+    --scale "${wizard_scale}" \
+    --autostart "${wizard_autostart}" \
+    --config "${CONFIG_FILE}" >> "${LOG_FILE}" 2>&1
+fi
+
+echo "$(date '+%Y-%m-%d %H:%M:%S') - 设置已更新，重启应用后生效" >> "${LOG_FILE}"
+exit 0

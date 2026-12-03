@@ -1,0 +1,1 @@
+修复未接 HDMI 时虚拟屏未生效：Xorg 的 Virtual W H 从 Screen 段移入 Display 子段并补 Depth/Modes；Chromium 追加 --window-size=W,H --window-position=0,0 避免落到默认 1004×748 窗口；读取 X 屏幕失败回退配置时明确标注，避免状态误报实际分辨率

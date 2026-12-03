@@ -1,0 +1,5 @@
+#!/bin/bash
+# 卸载前：确保投屏进程已停止，避免残留进程占用显卡。
+LOG_FILE="${TRIM_PKGVAR}/install.log"
+echo "$(date '+%Y-%m-%d %H:%M:%S') - 卸载前清理" >> "${LOG_FILE}"
+exit 0

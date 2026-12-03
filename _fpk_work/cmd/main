@@ -1,0 +1,148 @@
+#!/bin/bash
+# HDMI 投屏应用生命周期入口。
+#
+# 负责启动/停止 hdmi-tv 守护进程，并维护 PID 文件。
+# 实际投屏（Xorg + Chromium）由守护进程按需拉起。
+
+LOG_FILE="${TRIM_PKGVAR:-/tmp}/app.log"
+PID_FILE="${TRIM_PKGVAR}/app.pid"
+SOCKET_PATH="${TRIM_APPDEST}/app.sock"
+BIN="${TRIM_APPDEST}/bin/hdmi-tv"
+
+log_msg() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"
+}
+
+check_process() {
+  local pid=$1
+  [ -n "$pid" ] && kill -0 "${pid}" 2>/dev/null
+}
+
+status() {
+  if [ -f "${PID_FILE}" ]; then
+    local pid
+    pid="$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')"
+    if check_process "${pid}"; then
+      return 0
+    fi
+    # 进程已退出，清理陈旧 PID 文件。
+    rm -f "${PID_FILE}"
+  fi
+  return 1
+}
+
+start_process() {
+  if status; then
+    return 0
+  fi
+
+  if [ ! -x "${BIN}" ]; then
+    echo "应用主体缺失: ${BIN}" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+    log_msg "ERROR: 缺少可执行文件 ${BIN}"
+    return 1
+  fi
+
+  log_msg "启动 hdmi-tv 守护进程"
+
+  # 尽力而为地补一次虚拟终端权限：安装脚本以 root 跑时已经处理过，但如果
+  # fnOS 把安装脚本降权执行，这里还有一次机会（sudo -n 不会弹密码，失败即返回）。
+  if [ -e /dev/tty1 ] && { [ ! -r /dev/tty1 ] || [ ! -w /dev/tty1 ]; }; then
+    if command -v sudo >/dev/null 2>&1; then
+      sudo -n chmod 660 /dev/tty0 /dev/tty1 >>"${LOG_FILE}" 2>&1 || \
+        log_msg "虚拟终端权限不足且无 sudo 权限，请执行 sudo chmod 660 /dev/tty0 /dev/tty1"
+    else
+      log_msg "虚拟终端权限不足（/dev/tty* 默认 0620），请执行 sudo chmod 660 /dev/tty0 /dev/tty1"
+    fi
+  fi
+
+  # 守护进程需要访问 DRM 设备（视频输出）与输入设备（遥控器）。
+  "${BIN}" \
+    --app-dest "${TRIM_APPDEST}" \
+    --var-dir "${TRIM_PKGVAR}" \
+    --tmp-dir "${TRIM_PKGTMP}" \
+    >> "${LOG_FILE}" 2>&1 &
+
+  local pid=$!
+  echo "${pid}" > "${PID_FILE}"
+
+  # 等待守护进程就绪（Socket 出现），避免假启动成功。
+  local count=0
+  while [ ! -S "${SOCKET_PATH}" ] && [ "${count}" -lt 20 ]; do
+    if ! check_process "${pid}"; then
+      log_msg "ERROR: 守护进程启动后立即退出"
+      rm -f "${PID_FILE}"
+      echo "应用启动失败，详情见 ${LOG_FILE}" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+      return 1
+    fi
+    sleep 0.5
+    count=$((count + 1))
+  done
+
+  if [ ! -S "${SOCKET_PATH}" ]; then
+    log_msg "ERROR: 等待控制面板 Socket 超时"
+    echo "应用启动超时，详情见 ${LOG_FILE}" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+    return 1
+  fi
+
+  log_msg "hdmi-tv 已启动，pid=${pid}"
+  return 0
+}
+
+stop_process() {
+  log_msg "停止 hdmi-tv 守护进程"
+
+  if [ ! -f "${PID_FILE}" ]; then
+    rm -f "${SOCKET_PATH}"
+    return 0
+  fi
+
+  local pid
+  pid="$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')"
+
+  if [ -z "${pid}" ] || ! check_process "${pid}"; then
+    rm -f "${PID_FILE}" "${SOCKET_PATH}"
+    return 0
+  fi
+
+  kill -TERM "${pid}" >> "${LOG_FILE}" 2>&1
+
+  # 守护进程会在收到 TERM 后有序回收 Chromium/Xorg（SIGTERM 宽限 4s + 兜底 2s，
+  # 加上 CDP/输入链路，正常情况下 1~2s 完成，最坏 15s 左右）。
+  # 这里留 30s 余量：太短会导致 SIGKILL 后 Xorg/Chromium 变成孤儿继续占用
+  # :99 与 9222，表现为「停止后画面还在」。
+  local count=0
+  while check_process "${pid}" && [ "${count}" -lt 30 ]; do
+    sleep 1
+    count=$((count + 1))
+  done
+
+  if check_process "${pid}"; then
+    log_msg "进程未响应 TERM，发送 KILL"
+    kill -KILL "${pid}" 2>/dev/null
+    sleep 1
+  fi
+
+  rm -f "${PID_FILE}" "${SOCKET_PATH}"
+  log_msg "hdmi-tv 已停止"
+  return 0
+}
+
+case "$1" in
+start)
+  start_process || exit 1
+  ;;
+stop)
+  stop_process || exit 1
+  ;;
+status)
+  if status; then
+    exit 0
+  else
+    exit 3
+  fi
+  ;;
+*)
+  echo "未知命令: $1" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+  exit 1
+  ;;
+esac

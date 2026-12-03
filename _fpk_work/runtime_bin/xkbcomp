@@ -1,0 +1,43 @@
+#!/bin/sh
+# hdmi-tv-xkbcomp-stub:v1
+# 由「HDMI 投屏」应用落地到 /usr/bin/xkbcomp（仅在系统缺少 xkbcomp 时）。
+#
+# 背景：无头 fnOS NAS 上没装 xkeyboard-config / xkbcomp，而包内 Xorg 启动时会
+# 硬编码调用 /usr/bin/xkbcomp 初始化核心键盘；找不到就 fatal：
+#     sh: 1: /usr/bin/xkbcomp: not found
+#     (EE) Failed to activate virtual core keyboard: 2
+# 本桩让 xkbcomp「可被调用且 exit 0」。找不到（exit 127）时 Xorg 报
+# 「Failed to activate virtual core keyboard」致命；而 xkbcomp 跑通后的
+# keymap 编译/加载错误 Xorg 明确按非致命处理（"Errors from xkbcomp are not
+# fatal to the X server"），会回退并继续起显示。
+#
+# 本应用不发 X11 键盘输入：遥控 / 键鼠全部走 /dev/input/event* + CDP 注入，
+# 与 XKEYBOARD 无关，因此 keymap 具体内容对投屏功能没有任何影响。
+#
+# 识别 marker：卸载时按第 2 行 "hdmi-tv-xkbcomp-stub" 判断 /usr/bin/xkbcomp
+# 是否由本应用安装；系统自带的真 xkbcomp 不含该字符串，绝不会被误删。
+
+# 在所有参数里找一个以 .xkm 结尾的输出路径（Xorg 把编译产物写到那里）。
+out=""
+for a in "$@"; do
+  case "$a" in
+    *.xkm) out="$a" ;;
+  esac
+done
+
+# 若能拿到输出路径，写一个最小合法 xkb_keymap（引用包内 xkb 数据里现成的
+# keycodes/empty、types/complete、compat/complete、symbols/pc）。写不了也无妨，
+# Xorg 会按「xkbcomp 出错非致命」回退默认 keymap。
+if [ -n "$out" ]; then
+  mkdir -p "$(dirname "$out")" 2>/dev/null
+  cat > "$out" 2>/dev/null <<'XKM'
+xkb_keymap "hdmi-tv-min" {
+    xkb_keycodes      "empty"    { };
+    xkb_types        "complete"  { };
+    xkb_compatibility "complete" { };
+    xkb_symbols        "pc"       { };
+};
+XKM
+fi
+
+exit 0
