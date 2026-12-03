@@ -22,6 +22,9 @@ permissions:
   contents: write
 
 env:
+  # 本仓库是 SHA-256 格式，actions/checkout 初始化时需同步哈希算法，否则 fetch 报
+  # "matched algorithm: client sha1; server sha256"（见 actions/checkout#1843）
+  GIT_DEFAULT_HASH: sha256
   RUNTIME_REPO: ${{ vars.RUNTIME_ASSET_REPO || github.repository }}
   RUNTIME_TAG: ${{ vars.RUNTIME_ASSET_TAG || 'runtime-assets' }}
 
