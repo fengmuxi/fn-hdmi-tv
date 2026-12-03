@@ -1,6 +1,7 @@
-name: 发布 Release
+name: 构建并发布 FPK
 
-# 推送 vX.Y.Z tag 或手动指定 tag 时：构建 FPK → 创建/更新 GitHub Release → 上传 .fpk 与 .sha256。
+# 推送 vX.Y.Z tag 或手动指定 tag 时：一次构建 → 创建/更新 GitHub Release 上传 .fpk/.sha256
+# → 同一份文件也上传为 Actions 产物。普通 push/PR 不触发构建。
 # 发布说明：优先使用 workflow_dispatch 的 note；否则取上一个 v* tag 到当前 tag 的提交标题。
 # tag 仅作触发：其版本必须与 tools/version.txt 一致，版本唯一来源是该文件。
 # changelog 历史：优先从上一个 Release 的 FPK manifest 读取，避免仓库内静态基线过期。
@@ -150,3 +151,12 @@ jobs:
               --title "$TITLE" --notes-file release-note.txt
             echo "已创建 Release: $TAG"
           fi
+
+      - name: 上传 FPK 到 Actions 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: hdmi-tv-${{ steps.meta.outputs.version }}
+          path: |
+            build/hdmi-tv_${{ steps.meta.outputs.version }}_x86.fpk
+            build/hdmi-tv_${{ steps.meta.outputs.version }}_x86.fpk.sha256
+          if-no-files-found: error

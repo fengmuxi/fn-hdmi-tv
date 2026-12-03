@@ -73,17 +73,18 @@ python pack_fpk.py tools/note_tmp.txt
 
 ## 4.1 GitHub Actions 自动构建 / 发布
 
-- 新增文件：`.github/workflows/build-fpk.yml`、`.github/workflows/release.yml`、
-  `scripts/build_fpk.py`、`scripts/make_runtime_bundle.py`、`tools/changelog.txt`、`tools/version.txt`、`.gitignore`。
-- **本机约定不变**：只有用户明确说「打包 / 出包」才跑 `pack_fpk.py`；CI 的 push/PR 构建是用户明确要求的自动化，
+- 唯一工作流：`.github/workflows/release.yml`（`build-fpk.yml` 已删，避免 push/PR 触发构建）。
+  配套 `scripts/build_fpk.py`、`scripts/make_runtime_bundle.py`、`tools/changelog.txt`、`tools/version.txt`、`.gitignore`。
+- **本机约定不变**：只有用户明确说「打包 / 出包」才跑 `pack_fpk.py`；CI 只在打 tag 时构建，
   不等价于「助手擅自打包」。
 - `scripts/build_fpk.py` 不依赖 Windows `fnpack.exe`，可在 Linux Runner 构建：
   逐项复刻版本/changelog/`checksum=md5(app.tgz)`/包内二进制大小校验；产物同级写 `.sha256`。
 - GitHub 仓库必须先手动创建 `runtime-assets` Release 并上传 `runtime-assets.tar.gz`
   （本机 `python scripts/make_runtime_bundle.py` 生成，`app.tgz` 约 190MB 超过单文件限制，不能入库）。
   可用仓库变量 `RUNTIME_ASSET_TAG` / `RUNTIME_ASSET_REPO` 指向别的 tag/仓库。
-- `release.yml` 由 `vX.Y.Z` tag 或手动输入 tag 触发，版本号以 tag 为准；
-  changelog 基线优先从一个 Release 的 FPK manifest 读，发布说明取手动 note 或 `git log`。
+- `release.yml` 由 `vX.Y.Z` tag 或手动输入 tag 触发，版本号以 tag 为准（须与 version.txt 一致）；
+  一次构建后同时创建/更新 Release 上传 `.fpk`/`.sha256`，并把同一份文件上传为 Actions 产物。
+  changelog 基线优先从上一版 Release 的 FPK manifest 读，发布说明取手动 note 或 `git log`。
 - 改 FPK 组装逻辑时，本机 `pack_fpk.py` 与 CI `scripts/build_fpk.py` 必须同步；
   两处都改完再做一次同版本对照构建（版本、changelog、校验和、包内二进制大小）。
 

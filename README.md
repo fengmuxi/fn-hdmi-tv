@@ -212,10 +212,10 @@ bin/hdmi-tv --apply-install-config --username admin --password ... \
 
 #### GitHub Actions 自动构建 / 发布
 
-- `.github/workflows/build-fpk.yml`：push 到 main/master、PR 或手动触发时构建 FPK，
-  产物（`.fpk` + `.sha256`）作为 Actions 工件上传，不创建 Release；
-- `.github/workflows/release.yml`：推送 `vX.Y.Z` tag 或手动指定 tag 时构建并创建/更新 GitHub Release，
-  上传 `.fpk` 与 `.sha256`。发布说明优先取手动输入的 note，否则用上一 tag 到当前 tag 的提交标题；
+- `.github/workflows/release.yml`：**唯一的 CI 工作流**。推送 `vX.Y.Z` tag 或手动指定 tag 触发，
+  一次构建后同时做两件事：① 创建/更新 GitHub Release 并上传 `.fpk` 与 `.sha256`；
+  ② 把同一份文件作为 Actions 产物上传（产物名 `hdmi-tv-<版本>`）。普通 push / PR 不触发构建；
+  发布说明优先取手动输入的 note，否则用上一 tag 到当前 tag 的提交标题；
   manifest 的 changelog 优先从上一个 Release 的 FPK 读取，避免仓库内基线过期；
 - `scripts/build_fpk.py`：纯 Python 标准库构建器，复刻 `pack_fpk.py` + `fnpack.exe` 的组装/校验逻辑
   （版本、changelog 前缀、`manifest.checksum = md5(app.tgz)`、包内二进制一致性），可在 Linux Runner 上跑；
@@ -224,9 +224,8 @@ bin/hdmi-tv --apply-install-config --username admin --password ... \
   `build/runtime-assets.tar.gz`，再手动上传到名为 `runtime-assets` 的 GitHub Release
   （`_fpk_work/app.tgz` 约 190MB，超过 GitHub 单文件 100MB 限制）。
   资产所在 tag / 仓库可用仓库变量 `RUNTIME_ASSET_TAG`、`RUNTIME_ASSET_REPO` 覆盖；
-- 版本号：唯一来源是 `tools/version.txt`（写啥发啥），本机与两条 CI 工作流统一读取，
-  都只读不写回。`build-fpk.yml` 不接受手动版本输入；`release.yml` 的 tag 仅作触发，
-  必须与 `tools/version.txt` 一致，否则直接报错。
+- 版本号：唯一来源是 `tools/version.txt`（写啥发啥），本机与 CI 统一读取，都只读不写回。
+  `release.yml` 的 tag 仅作触发，必须与 `tools/version.txt` 一致，否则直接报错。
   **本地打包和 git 发布打包前，都必须先用 `scripts/version.py` 改到目标版本并提交。**
 
 ### 5.5 关键目录约定（运行时）
