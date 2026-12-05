@@ -92,18 +92,35 @@ func connectorNames(cardName string) []string {
 	return names
 }
 
-// readConnectorConnected 读 connector 的 connected 属性，
-// 值为 connected（内容 "1"）时返回 nil，其他值或读不到都返回错误。
+// readConnectorConnected 读 connector 的连接状态，已连接时返回 nil，其他情况返回错误。
+// 标准内核 DRM sysfs 的属性是 status（文本 "connected"/"disconnected"/"unknown"），
+// 没有名为 connected 的文件；旧式/私有驱动才用 connected（数字 "1"）。
+// 此前误读 connected 导致 fnOS（标准内核）上永远判定「未接 HDMI」——
+// Xorg 走 DRM ioctl 点亮输出不受影响，于是出现「电视有画面、面板说未接」的分歧。
 func readConnectorConnected(connName string) error {
-	b, err := os.ReadFile("/sys/class/drm/" + connName + "/connected")
-	if err != nil {
-		return err
+	return connectorConnected("/sys/class/drm/" + connName)
+}
+
+// connectorConnected 在 connector 目录下读连接状态（参数化目录便于单测）。
+// 优先标准属性 status，读不到再兜底旧式 connected；两者都视为已连接。
+func connectorConnected(dir string) error {
+	if b, err := os.ReadFile(filepath.Join(dir, "status")); err == nil {
+		switch s := strings.TrimSpace(string(b)); s {
+		case "connected":
+			return nil
+		case "", "disconnected", "unknown":
+			return fmt.Errorf("connector 状态 %s", s)
+		default:
+			return fmt.Errorf("connector 状态异常 %q", s)
+		}
 	}
-	s := strings.TrimSpace(string(b))
-	if s != "1" {
+	if b, err := os.ReadFile(filepath.Join(dir, "connected")); err == nil {
+		if strings.TrimSpace(string(b)) == "1" {
+			return nil
+		}
 		return errors.New("connector 未连接")
 	}
-	return nil
+	return errors.New("读不到 connector 连接状态")
 }
 
 // selectOutputCard 在可用 DRM 卡里挑输出卡。
@@ -368,4 +385,20 @@ func (m *Manager) prepareDisplay() error {
 	m.mu.Unlock()
 	m.log.Infof("投屏输出: %s（驱动 %s，输出已连接: %v）", card.Path, card.Driver, card.HasOutput)
 	return nil
+}
+
+// noteHDMIState 同步实时探测到的 HDMI 连接状态（面板轮询每 5s 调一次）。
+// false→true 边沿（运行中插入 HDMI）异步触发一次真实输出模式核对：
+// Xorg 启动时若输出未接会先建虚拟屏，插线后没人调 RandR 就点不亮电视，
+// 这里补上「插线即切换」。状态回落（拔线）只更新缓存，不主动切回虚拟屏，
+// 避免拔线瞬间把正在看的画面搞乱。
+func (m *Manager) noteHDMIState(connected bool) {
+	m.mu.Lock()
+	edge := connected && !m.outputConnected
+	m.outputConnected = connected
+	m.mu.Unlock()
+	if edge {
+		m.log.Infof("检测到 HDMI 接入，切换到真实输出模式")
+		go m.fitDisplay()
+	}
 }

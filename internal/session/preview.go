@@ -168,6 +168,8 @@ func (m *Manager) PreviewInfo() PreviewInfo {
 	cfg := m.store.Get()
 	mode := config.NormalizePreviewMode(cfg.PreviewMode)
 	connected := hasConnectedHDMI()
+	// 同步实时状态到缓存；false→true 边沿自动触发真实输出切换（运行中插线）。
+	m.noteHDMIState(connected)
 	p := previewerFor(m)
 	p.mu.Lock()
 	fw, fh := p.lastW, p.lastH
