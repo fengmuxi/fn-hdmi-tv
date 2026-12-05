@@ -353,6 +353,26 @@ func (m *Manager) refreshViewport() bool {
 	} else {
 		m.logViewportDiag(fmt.Sprintf("getLayoutMetrics 失败: %v", lerr))
 	}
+
+	// 第三层兜底：页面 JS 与 CDP 布局查询都拿不到尺寸时，用服务端已知信息推算。
+	// 数学与 applyPageScale 一致：物理视口 = Xorg 屏幕尺寸（fitDisplay 维护），
+	// CSS 视口 = 物理 / 页面缩放。推算可能有一像素级误差，但能把光标从
+	// 「边界为 0 → flush 永久静默 → 红圈 display:none」里救回来；
+	// 之后拿到真实视口时 setBounds 会覆盖掉推算值。
+	if d := m.Display(); d.ScreenW > 0 && d.ScreenH > 0 {
+		scale := m.displayScale()
+		if scale <= 0 {
+			scale = 1
+		}
+		w := int(float64(d.ScreenW)/scale + 0.5)
+		h := int(float64(d.ScreenH)/scale + 0.5)
+		if w > 0 && h > 0 {
+			m.setPointerBounds(w, h)
+			m.log.Infof("视口尺寸已按输出分辨率推算兜底: %dx%d（输出 %dx%d ÷ 缩放 %.2f）",
+				w, h, d.ScreenW, d.ScreenH, scale)
+			return true
+		}
+	}
 	return false
 }
 
