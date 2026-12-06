@@ -53,21 +53,38 @@ func x11ProbeBasic(display, xauthPath string) (*x11.Conn, error) {
 	return x11.Dial(display, authName, authData, 3*time.Second)
 }
 
-// probeX99 按「输出是否已连接」探测 :99：
-//   - 有输出：x11Probe（要求 RANDR 扩展，用于核对/切换输出模式）；
-//   - 无输出：x11ProbeBasic（X 握手成功即就绪）。无输出时 Xorg 可能不广播
-//     RANDR（i915 空载常见），强制要求会导致 30 秒就绪误判超时（1.0.17
-//     「等待显示 :99 就绪超时（服务器不支持扩展 RANDR）」）；此时画面只供
-//     模拟预览，无模式可切，放宽即可。
+// probeX99 探测 :99 就绪：
+//   - 有输出：优先完整探测（X 握手 + RANDR 扩展，供核对/切换输出模式用）；
+//   - 无输出：仅 X 握手即可（部分 Xorg 构建无输出时不广播 RANDR，强制要求
+//     会误杀已就绪的服务器）。
+//
+// RANDR 查询失败时自动降级为仅握手探测（告警一次）：投屏画面与 Chromium 都
+// 不依赖 RANDR，分辨率自动适配失败只会留下可重试的告警，不应阻塞启动。
+// 1.0.62 实测：部分环境下 RANDR 查询持续失败，强查会把启动卡死 30 秒×2 次。
 func (m *Manager) probeX99() (*x11.Conn, error) {
 	auth := filepath.Join(m.paths.XorgConfDir(), ".Xauthority")
 	m.mu.Lock()
 	connected := m.outputConnected
 	m.mu.Unlock()
-	if connected {
-		return x11Probe(xorgDisplay, auth)
+	if !connected {
+		return x11ProbeBasic(xorgDisplay, auth)
 	}
-	return x11ProbeBasic(xorgDisplay, auth)
+	conn, err := x11Probe(xorgDisplay, auth)
+	if err == nil {
+		return conn, nil
+	}
+	// 完整探测失败：试仅握手。握手也失败才是真的没就绪。
+	if basic, basicErr := x11ProbeBasic(xorgDisplay, auth); basicErr == nil {
+		m.mu.Lock()
+		first := !m.randrDegraded
+		m.randrDegraded = true
+		m.mu.Unlock()
+		if first {
+			m.log.Warnf("X 握手正常但 RandR 探测失败（%v）——降级为仅握手探测，投屏不受影响；分辨率自动适配暂不可用", err)
+		}
+		return basic, nil
+	}
+	return nil, err
 }
 
 // dialable 探测 host:port 是否可建连（TCP 拨号，不读协议内容）。

@@ -271,20 +271,54 @@ func (m *Manager) fitDisplay() {
 		m.log.Infof("无已连接显示输出，使用配置分辨率 %dx%d 模拟预览（X 屏幕 %dx%d）", vw, vh, ww, wh)
 		return
 	}
-	conn, err := x11Probe(xorgDisplay, filepath.Join(m.paths.XorgConfDir(), ".Xauthority"))
+	cfg := m.store.Get()
+	wantW, wantH := virtualSize(cfg)
+	auth := filepath.Join(m.paths.XorgConfDir(), ".Xauthority")
+	conn, err := x11Probe(xorgDisplay, auth)
 	if err != nil {
+		// RandR 探测失败不再直接 return（1.0.67 的漏洞：整个分辨率回填被跳过，
+		// 面板停留在兜底值、用户设置的分辨率根本没用上）。降级为基本握手：
+		// Xorg 已按 xorg.conf 的 Virtual/Modes 建立了配置尺寸的帧缓冲，
+		// 用 Geometry 读真实屏幕尺寸即可，不依赖 RandR。
+		m.log.Warnf("RandR 探测失败，降级为基本握手核对分辨率: %v", err)
+		conn, err = x11ProbeBasic(xorgDisplay, auth)
+	}
+	if err != nil {
+		// 连 X 都连不上：完全按配置分辨率回填，绝不让 display 快照停在兜底值。
 		m.log.Warnf("调整画面尺寸失败: %v", err)
+		m.setDisplay(DisplayInfo{
+			ScreenW:   wantW,
+			ScreenH:   wantH,
+			ModeW:     wantW,
+			ModeH:     wantH,
+			ModeLabel: "配置",
+			Scale:     m.displayScale(),
+			Note:      fmt.Sprintf("X 未就绪，按配置的 %dx%d 显示", wantW, wantH),
+		})
 		return
 	}
 	defer conn.Close()
 
 	res, err := conn.ScreenResources()
 	if err != nil {
+		// RandR 模式查询失败同样要回填：displaySizeOf 内部会退回 X 握手
+		// 的屏幕尺寸（Xorg 按配置建立），读不到再用配置分辨率兜底。
 		m.log.Warnf("查询显示模式失败: %v", err)
+		ww, wh, e := displaySizeOf(conn)
+		if e != nil || ww <= 0 || wh <= 0 {
+			ww, wh = wantW, wantH
+		}
+		m.setDisplay(DisplayInfo{
+			ScreenW:   ww,
+			ScreenH:   wh,
+			ModeW:     wantW,
+			ModeH:     wantH,
+			ModeLabel: "配置",
+			Scale:     m.displayScale(),
+			Note:      fmt.Sprintf("读取显示模式失败，按配置 %dx%d 显示（X 屏幕 %dx%d）", wantW, wantH, ww, wh),
+		})
 		return
 	}
-	cfg := m.store.Get()
-	wantW, wantH := virtualSize(cfg)
 	wantHz := float64(cfg.RefreshRate)
 	if wantHz < 0 {
 		wantHz = 0

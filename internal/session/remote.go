@@ -277,6 +277,18 @@ func (m *Manager) startInput() {
 	m.hub = newInputHub(m)
 	m.pointer = newPointer(m)
 	m.pointer.attach()
+	// 物理鼠标跟随：X 指针一动，红圈就跟过去（原生箭头已隐藏，红圈就是唯一光标）。
+	m.mu.Lock()
+	oldFollower := m.follower
+	m.follower = nil
+	m.mu.Unlock()
+	if oldFollower != nil {
+		oldFollower.stop()
+	}
+	f := newXPointerFollower(m)
+	m.mu.Lock()
+	m.follower = f
+	m.mu.Unlock()
 	m.hub.start()
 	m.refreshViewport()
 	// 启动 1.2s 后打一条光标现场日志，排查「看不到红圈」时不用再猜。
@@ -291,6 +303,14 @@ func (m *Manager) stopInput() {
 	if m.hub != nil {
 		m.hub.stopAll()
 		m.hub = nil
+	}
+	// 先停跟随，再 detach 光标：顺序反了会在 detach 之后又被 moveTo 画出一次。
+	m.mu.Lock()
+	f := m.follower
+	m.follower = nil
+	m.mu.Unlock()
+	if f != nil {
+		f.stop()
 	}
 	if m.pointer != nil {
 		m.pointer.detach()

@@ -14,6 +14,7 @@ import (
 	"fnos-hdmi/internal/config"
 	"fnos-hdmi/internal/logger"
 	"fnos-hdmi/internal/remote"
+	"fnos-hdmi/internal/x11"
 )
 
 // State 是投屏会话状态，对应面板上的五种展示（含停止中）。
@@ -235,6 +236,10 @@ type pointer struct {
 	maxY     int
 	dirty    bool
 	attached bool
+	// shown 记录红圈当前是否可见；空闲超时隐藏后置 false，下次操作再画出来。
+	shown bool
+	// lastActive 是最后一次「用户操作」时间，用于静止一段时间后隐藏红圈。
+	lastActive time.Time
 	// dragging 表示左键处于按住状态（双击拖动模式），移动时要带 buttons=1。
 	dragging      bool
 	lastBoundsTry time.Time
@@ -282,12 +287,19 @@ type Manager struct {
 	// 无输出时 :99 就绪检查放宽为 X 握手即可（部分 Xorg 构建无输出时不
 	// 广播 RANDR，强制要求会误杀已就绪的服务器），也不做输出模式切换。
 	outputConnected bool
+	// randrDegraded 标记「本会话已因 RANDR 查询失败降级为仅握手探测」，
+	// 用于把降级告警限制为一次，避免 500ms 轮询刷屏。
+	randrDegraded bool
 
 	xorgProc   *proc
 	chromeProc *proc
-	cdpConn    *cdp.Client
-	pointer    *pointer
-	hub        *inputHub
+	// xcur 是隐藏原生指针用的常驻 X 连接：XFixes 的隐藏状态由服务器按
+	// 客户端维护，连接一关就可能被清掉（指针重新出现），因此不能发完就断。
+	xcur     *x11.Conn
+	cdpConn  *cdp.Client
+	pointer  *pointer
+	follower *xPointerFollower
+	hub      *inputHub
 
 	targetURL   string
 	gatewayPref string

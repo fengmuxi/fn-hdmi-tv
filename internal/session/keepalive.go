@@ -208,10 +208,13 @@ func (m *Manager) redrawPointer() {
 		return
 	}
 	script := fmt.Sprintf(
-		"(function(){window.__fnosHdmiCursorRedraw && window.__fnosHdmiCursorRedraw(%f, %f, %d, %d);return 0;})()",
-		x, y, w, h,
+		"(function(){window.__fnosHdmiCursorRedraw && window.__fnosHdmiCursorRedraw(%f, %f, %d, %d, %d);return 0;})()",
+		x, y, w, h, m.cursorCssSize(),
 	)
 	_, _ = cl.EvaluateTimeout(pointerEvalTimeout, script)
+	// 页面（重）加载后主动画了一次：红圈回到可见状态，空闲计时重新起算，
+	// 否则 hideIfIdle 会以为它已经隐藏、不再处理。
+	p.markShown()
 }
 
 // ensureCursor 检查当前文档是否还有虚拟光标；页面导航后脚本丢失时补注入。
@@ -278,17 +281,34 @@ func (m *Manager) pageScript() string {
   if (!el) {
     el = document.createElement('div');
     el.id = '__fnosHdmiCursor';
-    el.style.cssText = 'position:fixed;width:20px;height:20px;border:2px solid red;border-radius:50%;'+
+    el.style.cssText = 'position:fixed;width:20px;height:20px;border:3px solid #ff2b2b;border-radius:50%;'+
       'pointer-events:none;z-index:2147483647;display:none;'+
-      'box-shadow:0 0 6px rgba(255,0,0,.5);transform:translate(-50%,-50%);';
+      'background:rgba(255,43,43,.18);'+
+      'box-shadow:0 0 0 2px rgba(255,255,255,.95),0 2px 8px rgba(0,0,0,.6);'+
+      'transform:translate(-50%,-50%);';
   }
   var root = document.documentElement || document.body;
   if (!root) { return false; }
   if (el.parentNode !== root) { root.appendChild(el); }
+  // 兜底隐藏原生指针：Chromium 见到 cursor:none 会把窗口光标换成透明光标。
+  // 主力是启动时 XFixes HideCursor（整块屏幕不画指针），这里保证即使 XFixes
+  // 不可用（Xorg 未编译该扩展）电视上也不会挂着黑色箭头。
+  var st = document.getElementById('__fnosHdmiCursorStyle');
+  if (!st) {
+    st = document.createElement('style');
+    st.id = '__fnosHdmiCursorStyle';
+  }
+  // 高对比度样式：白描边 + 深色外阴影（亮/暗背景下都醒目），中心红点
+  // 让精确落点一眼可见。每次注入都重写，保证老节点的样式也升级。
+  st.textContent = '*,*::before,*::after{cursor:none !important}'+
+    '#__fnosHdmiCursor::after{content:"";position:absolute;left:50%;top:50%;'+
+    'width:16%;height:16%;background:#ff2b2b;border-radius:50%;'+
+    'transform:translate(-50%,-50%);box-shadow:0 0 0 1px rgba(255,255,255,.9);}';
+  if (!st.parentNode) { (document.head || root).appendChild(st); }
   // 以 left/top 作为圆心（配合 translate(-50%,-50%)）；老节点也强制补上，
   // 否则升级前注入的元素会继续偏右下半个身位。
   el.style.transform = 'translate(-50%,-50%)';
-  window.__fnosHdmiCursorRedraw = function(x, y, w, h){
+  window.__fnosHdmiCursorRedraw = function(x, y, w, h, size){
     // 1.0.11 修复：除以根节点实际 zoom，避免红圈偏 x×zoom。
     var dz = 1;
     try {
@@ -299,6 +319,13 @@ func (m *Manager) pageScript() string {
     if (w > 0 && h > 0) {
       el.style.left = (x / dz) + 'px';
       el.style.top  = (y / dz) + 'px';
+      // 尺寸随输出分辨率缩放：size 是 Go 侧按物理分辨率算好的 CSS 直径。
+      // 边框/阴影按比例微调，高分辨率下依然清晰。
+      if (size > 0) {
+        el.style.width = size + 'px';
+        el.style.height = size + 'px';
+        el.style.borderWidth = Math.max(2, Math.round(size * 0.12)) + 'px';
+      }
       el.style.display = 'block';
     } else {
       el.style.display = 'none';
@@ -390,12 +417,17 @@ func (m *Manager) logViewportDiag(msg string) {
 }
 
 // setPointerBounds 更新 pointer 的坐标边界（视口尺寸）。
+// 首次拿到边界（红圈刚被放到画面中心）时顺手把 X 指针也挪过去，
+// 这样物理鼠标第一次移动时红圈不会从中心跳到左上角。
 func (m *Manager) setPointerBounds(w, h int) {
 	m.mu.Lock()
 	p := m.pointer
 	m.mu.Unlock()
-	if p != nil {
-		p.setBounds(w, h)
+	if p == nil {
+		return
+	}
+	if p.setBounds(w, h) {
+		m.warpPointerToCursor()
 	}
 }
 

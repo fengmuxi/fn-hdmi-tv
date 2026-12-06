@@ -26,6 +26,24 @@ func writeConnector(t *testing.T, dir, status, connected string) {
 	}
 }
 
+func TestCursorSizeForHeight(t *testing.T) {
+	cases := []struct {
+		h    int
+		want int
+	}{
+		{0, 26},    // 未读到分辨率按 1080p 基准
+		{720, 20},  // 小屏下限
+		{1080, 26}, // 1080p 基准
+		{2160, 52}, // 4K 等比放大，高分辨率下清晰可见
+		{4320, 56}, // 8K 上限
+	}
+	for _, c := range cases {
+		if got := cursorSizeForHeight(c.h); got != c.want {
+			t.Errorf("cursorSizeForHeight(%d) = %d，期望 %d", c.h, got, c.want)
+		}
+	}
+}
+
 func TestConnectorConnected(t *testing.T) {
 	base := t.TempDir()
 	cases := []struct {

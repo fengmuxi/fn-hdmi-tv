@@ -167,7 +167,9 @@ func (c *Conn) handshake(authName, authData []byte) error {
 	if _, err := io.ReadAtLeast(c.nc, hdr, 8); err != nil {
 		return fmt.Errorf("读取握手应答失败: %w", err)
 	}
-	extra := int(uint32(hdr[6]) << 2)
+	// 握手应答头 [6:8] 是 2 字节的附加数据长度（单位：4 字节块），
+	// 必须读完整 uint16——只取低字节在长应答时会截断。
+	extra := int(binary.LittleEndian.Uint16(hdr[6:8])) << 2
 	body := make([]byte, extra)
 	if extra > 0 {
 		if _, err := io.ReadAtLeast(c.nc, body, extra); err != nil {
@@ -214,22 +216,39 @@ func (c *Conn) send(buf []byte) error {
 	return err
 }
 
-// readPacket 读取一个完整的协议包（8 字节头 + 附加数据）。
+// readPacket 读取一个完整的协议包。
+// X 协议（1.0/1.1）规定：应答与错误固定 32 字节，length 字段（应答头 [4:8]
+// 的 32 位值）只描述其后的附加数据；事件（核心）同样固定 32 字节。
+// 此前按「8 + hdr[4]<<2」读包，对 length=0 的应答只读了 8 字节头、丢掉 24
+// 字节应答体——QueryExtension 的 present/major-opcode 全在应答体里，导致
+// 「Xorg 明明初始化了 RANDR、客户端却探测不到」的假象（1.0.56 实机日志
+// 「Initializing extension RANDR」与探测报错并存的根因）。
 func (c *Conn) readPacket() ([]byte, error) {
 	hdr := make([]byte, 8)
 	if _, err := io.ReadAtLeast(c.nc, hdr, 8); err != nil {
 		return nil, err
 	}
-	extra := int(uint32(hdr[4]) << 2)
+	if hdr[0]&0x80 != 0 {
+		// 事件：核心事件固定 32 字节。本客户端从不 SelectInput 订阅事件，
+		// 理论上不会收到；即便收到也必须读完整，否则后续流全部错位。
+		buf := make([]byte, 32)
+		copy(buf, hdr)
+		if _, err := io.ReadAtLeast(c.nc, buf[8:], 24); err != nil {
+			return nil, err
+		}
+		return buf, nil
+	}
+	// 应答/错误：固定 32 字节 + 4×length 附加数据。
+	// 注意：固定体（含 present、major-opcode 等）必须无条件读满——
+	// length=0 时也应读 24 字节，否则应答体是零值（1.0.58 实测翻车）。
+	extra := int(binary.LittleEndian.Uint32(hdr[4:8])) << 2
 	if extra > 0x400000 {
 		return nil, fmt.Errorf("协议包长度异常: %d", extra)
 	}
-	buf := make([]byte, 8+extra)
+	buf := make([]byte, 32+extra)
 	copy(buf, hdr)
-	if extra > 0 {
-		if _, err := io.ReadAtLeast(c.nc, buf[8:], extra); err != nil {
-			return nil, err
-		}
+	if _, err := io.ReadAtLeast(c.nc, buf[8:], 24+extra); err != nil {
+		return nil, err
 	}
 	return buf, nil
 }
@@ -287,6 +306,11 @@ func (c *Conn) Root() uint32 {
 	return c.root
 }
 
+// Size 返回握手时记录的屏幕尺寸（宽、高）。
+func (c *Conn) Size() (w, h int) {
+	return c.w, c.h
+}
+
 // Geometry 查询指定可绘制对象的宽高。
 func (c *Conn) Geometry(drawable uint32) (w, h uint16, err error) {
 	data := make([]byte, 4)
@@ -310,10 +334,13 @@ func (c *Conn) QueryExtension(name string) (uint8, error) {
 	if err != nil {
 		return 0, err
 	}
-	if len(pkt) < 10 || pkt[8] == 0 {
-		return 0, fmt.Errorf("服务器不支持扩展 %s", name)
+	// 应答固定 32 字节：present 在 pkt[1]，major-opcode 在 pkt[8]。
+	// present=0 时服务器把后两个字段填 0，但以 present 为准判「不支持」。
+	// 失败时附原始应答 hex，真机排障时能直接看到服务器返回的字节内容。
+	if len(pkt) < 32 || pkt[1] == 0 {
+		return 0, fmt.Errorf("服务器不支持扩展 %s（原始应答: %x）", name, pkt)
 	}
-	return pkt[9], nil
+	return pkt[8], nil
 }
 
 // EnableRandR 查询并启用 RandR 扩展，记录其主操作码。

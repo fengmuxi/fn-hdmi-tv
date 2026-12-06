@@ -18,6 +18,13 @@ import (
 // pointerFlushInterval 是光标刷新的最小间隔（loop 循环周期）。
 const pointerFlushInterval = 60 * time.Millisecond
 
+// pointerIdleHide 是红圈在无操作后自动隐藏的等待时间。
+// 电视画面静止时不该一直挂着一个红圈；任何操作都会把它重新画出来。
+const pointerIdleHide = 3 * time.Second
+
+// hideCursorJS 隐藏页面里的红圈节点（detach 与空闲隐藏共用）。
+const hideCursorJS = "(function(){var e=document.getElementById('__fnosHdmiCursor');if(e){e.style.display='none';}return 0;})()"
+
 // 停止路径上的超时：红圈刷新是装饰性动作，浏览器卡住时不能拖住 Stop。
 const (
 	pointerEvalTimeout = 2 * time.Second
@@ -59,7 +66,7 @@ func (p *pointer) detach() {
 
 	// 隐藏光标（清掉红圈）。此时已不会再有新的 flush 覆盖它。
 	if cl := p.m.cdp(); cl != nil {
-		_, _ = cl.EvaluateTimeout(pointerHideTimeout, "(function(){var e=document.getElementById('__fnosHdmiCursor');if(e){e.style.display='none';}return 0;})()")
+		_, _ = cl.EvaluateTimeout(pointerHideTimeout, hideCursorJS)
 	}
 	if !waitTimeout(&p.wg, pointerStopWait) {
 		p.m.log.Warnf("虚拟光标刷新循环未在 %s 内退出，已放弃等待", pointerStopWait)
@@ -75,9 +82,27 @@ func (p *pointer) loop() {
 		select {
 		case <-tick.C:
 			p.flush()
+			p.hideIfIdle()
 		case <-p.stopCh:
 			return
 		}
+	}
+}
+
+// hideIfIdle 在红圈可见且超过 pointerIdleHide 无操作时把它藏起来。
+// 只在「可见 → 隐藏」这一刻发一次 evaluate，之后每拍都因 shown=false 直接跳过。
+func (p *pointer) hideIfIdle() {
+	p.mu.Lock()
+	idle := p.attached && p.shown && time.Since(p.lastActive) > pointerIdleHide
+	if idle {
+		p.shown = false
+	}
+	p.mu.Unlock()
+	if !idle {
+		return
+	}
+	if cl := p.m.cdp(); cl != nil {
+		_, _ = cl.EvaluateTimeout(pointerHideTimeout, hideCursorJS)
 	}
 }
 
@@ -112,10 +137,11 @@ func (p *pointer) flush() {
 	// 红圈定位在页面 JS 里会除以根节点 zoom（见 pageScript），这里传原始坐标。
 	// 脚本返回 0 表示页面里的重绘函数/节点丢了（播放页跳转常触发），
 	// 这时不能只等 30s 巡检：限频补注入后立刻重绘，否则用户会看到坐标在变但红圈不动。
+	size := p.m.cursorCssSize()
 	redraw := func(c *cdp.Client) (json.RawMessage, error) {
 		return c.EvaluateTimeout(pointerEvalTimeout, fmt.Sprintf(
-			"(function(){if(!window.__fnosHdmiCursorRedraw||!document.getElementById('__fnosHdmiCursor')){return 0;}window.__fnosHdmiCursorRedraw(%f, %f, %d, %d);return 1;})()",
-			x, y, p.maxX, p.maxY,
+			"(function(){if(!window.__fnosHdmiCursorRedraw||!document.getElementById('__fnosHdmiCursor')){return 0;}window.__fnosHdmiCursorRedraw(%f, %f, %d, %d, %d);return 1;})()",
+			x, y, p.maxX, p.maxY, size,
 		))
 	}
 	raw, err := redraw(cl)
@@ -148,6 +174,48 @@ func (p *pointer) flush() {
 			}
 		}
 	}
+	// 画出来了：记下可见状态，空闲计时从这次操作起算（hideIfIdle 依赖它）。
+	p.mu.Lock()
+	p.shown = true
+	dragging := p.dragging
+	p.mu.Unlock()
+
+	// 补发 hover：红圈移动时让页面收到 mouseMoved，触发 :hover / mouseenter /
+	// mouseleave（按钮高亮、悬停菜单、下拉等）。此前只有点击/拖动才发，
+	// 物理鼠标跟随与方向键移动都只画了红圈，页面毫无 hover 反应。
+	// 拖动态由 dragMove 发 buttons=1 的 mouseMoved（滚动条识别拖动必需），
+	// 这里跳过以免 buttons=0 覆盖掉拖动状态。
+	if !dragging {
+		if err := p.m.dispatchMouse(map[string]any{
+			"type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0,
+		}); err != nil && !cdp.IsSessionLost(err) {
+			p.m.log.Warnf("发送鼠标悬停事件失败: %v", err)
+		}
+	}
+}
+
+// cursorCssSize 按物理输出分辨率算红圈的 CSS 直径（像素）：
+// 1080p 基准约 26px，4K 放大到 ~52px，避免高分辨率下红圈看着太小太细；
+// clamp 到 20~56px，防止小屏/超大屏走极端。CSS 视口坐标会被页面 zoom 与
+// 设备缩放处理，这里传的是 CSS 像素，与 pageScript 的 left/top 同口径。
+func (m *Manager) cursorCssSize() int {
+	return cursorSizeForHeight(m.Display().ScreenH)
+}
+
+// cursorSizeForHeight 按物理输出高度算红圈 CSS 直径：1080p 基准 26px，
+// 4K 等比放大到 ~52px，clamp 20~56px 防止极端分辨率下过小/过大。
+func cursorSizeForHeight(h int) int {
+	if h <= 0 {
+		h = 1080
+	}
+	size := 26 * float64(h) / 1080
+	if size < 20 {
+		size = 20
+	}
+	if size > 56 {
+		size = 56
+	}
+	return int(size + 0.5)
 }
 
 // moveBy 相对移动光标（dx、dy 为 CSS 视口像素）。
@@ -164,9 +232,30 @@ func (p *pointer) nudge(dx, dy float64) {
 	p.y += dy
 	p.clampLocked()
 	p.dirty = true
+	p.lastActive = time.Now()
 	p.mu.Unlock()
 	// 记录操作时间：预览循环据此在操作期间临时提高帧率（红圈更跟手）。
 	p.m.notePointerActivity()
+}
+
+// moveTo 把光标直接放到指定位置（CSS 视口坐标）。
+// 物理鼠标走这条路径：位置由 X 指针决定，不是本地累加，所以不存在漂移。
+func (p *pointer) moveTo(x, y float64) {
+	p.mu.Lock()
+	p.x, p.y = x, y
+	p.clampLocked()
+	p.dirty = true
+	p.lastActive = time.Now()
+	p.mu.Unlock()
+	p.m.notePointerActivity()
+}
+
+// markShown 由「脚本注入后主动重画」调用：红圈重新可见，空闲计时重置。
+func (p *pointer) markShown() {
+	p.mu.Lock()
+	p.shown = true
+	p.lastActive = time.Now()
+	p.mu.Unlock()
 }
 
 // moveUnits 方向键步进：每按一次移动 cursorSpeed 个像素（n 为带符号步数）。
@@ -311,12 +400,16 @@ func (p *pointer) scroll(deltaX, deltaY float64) error {
 // setBounds 更新光标坐标边界（视口尺寸），供 flush 与面板回显。
 // 首次拿到尺寸时把光标放到画面中心并置脏，保证一启动就能看到红圈
 // （否则要等用户第一次按方向键/滑触控板才会出现）。
-func (p *pointer) setBounds(w, h int) {
+// 返回值 true 表示这是首次拿到有效边界——调用方据此把 X 指针也移到画面中心，
+// 让物理鼠标接管时不出现「红圈从中心跳到左上角」。
+func (p *pointer) setBounds(w, h int) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	first := false
 	if w > 0 {
 		if p.maxX == 0 {
 			p.x = float64(w) / 2
+			first = true
 		}
 		p.maxX = w
 		p.minX = 0
@@ -324,6 +417,7 @@ func (p *pointer) setBounds(w, h int) {
 	if h > 0 {
 		if p.maxY == 0 {
 			p.y = float64(h) / 2
+			first = true
 		}
 		p.maxY = h
 		p.minY = 0
@@ -331,6 +425,8 @@ func (p *pointer) setBounds(w, h int) {
 	// 画面尺寸变化（缩放切换、窗口 resize）后重新夹取，避免光标落在新边界外。
 	p.clampLocked()
 	p.dirty = true
+	p.lastActive = time.Now()
+	return first
 }
 
 // pointerEdgeMargin 是光标圆心到画面边缘的最小距离（= 红圈半径）。
