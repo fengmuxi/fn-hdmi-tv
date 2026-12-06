@@ -41,9 +41,15 @@ type Config struct {
 	AudioEnabled bool    `json:"audioEnabled"`
 	AudioDevice  string  `json:"audioDevice"`
 	AudioVolume  int     `json:"audioVolume"`
-	AutoStart    bool    `json:"autoStart"`
-	KeepAlive    bool    `json:"keepAlive"`
-	Debug        bool    `json:"debug"`
+	// AudioBufferMs 是音频输出缓冲的毫秒数（Chromium --audio-buffer-size，
+	// 按 48kHz/立体声/16bit ≈ 192 字节每毫秒换算），**总是显式设置**。
+	// 默认 100ms 是滑杆的参考基线：声音滞后于画面 → 向左调小（声音提前）；
+	// 声音超前 → 向右调大（声音滞后更多）。Chromium 内置缓冲对用户不可见，
+	// 用已知基线替代「0=默认」的模糊语义，用户才知道该往哪个方向调。
+	AudioBufferMs int  `json:"audioBufferMs"`
+	AutoStart     bool `json:"autoStart"`
+	KeepAlive     bool `json:"keepAlive"`
+	Debug         bool `json:"debug"`
 
 	// 证书校验诊断：仅作用于当前 CDP 会话，用于排查 ERR_CERT_AUTHORITY_INVALID。
 	// 默认关闭；开启后 Chromium 不再校验 HTTPS 证书，不建议长期使用。
@@ -90,10 +96,12 @@ func Default() Config {
 		AudioEnabled: true,
 		AudioDevice:  "auto",
 		AudioVolume:  100,
-		AutoStart:    false,
-		KeepAlive:    true,
-		Debug:        false,
-		PreviewMode:  "auto",
+		// 音频缓冲基线 100ms：滑杆以此为参考点（向左声音提前/向右声音滞后）。
+		AudioBufferMs: 100,
+		AutoStart:     false,
+		KeepAlive:     true,
+		Debug:         false,
+		PreviewMode:   "auto",
 		// 默认高清：局域网下优先保证可读性（登录框、文件名要看得清）。
 		PreviewQuality: PreviewQualityHigh,
 		// 默认跟随飞牛桌面主题；老配置缺字段时 Load 里也会补上。

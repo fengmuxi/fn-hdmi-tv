@@ -215,14 +215,29 @@ func Select(deviceKey string) (*Device, error) {
 			}
 		}
 	}
-	// 自动选择：优先挑 ELD 有效（真正接了显示器）的 HDMI 输出。
+	// 自动选择：ELD 必须按 device 匹配。一张 HDMI 声卡常带多个 PCM
+	//（HDMI 0/1/2…），只有真正接了显示器的那个 device 的 ELD 有效；
+	// 早先只判断「这张卡上有任意 ELD 有效」就取第一个 HDMI，多 PCM 时会选到
+	// 没接线的那个，表现为「接了 HDMI 仍然没声音」。
+	var firstHDMI *Device
 	for i := range devs {
-		if devs[i].Kind == KindHDMI && hdmiSinkConnected(devs[i].Card) {
+		if devs[i].Kind != KindHDMI {
+			continue
+		}
+		if firstHDMI == nil {
+			d := devs[i]
+			firstHDMI = &d
+		}
+		if hdmiDeviceConnected(devs[i].Card, devs[i].Device) {
 			d := devs[i]
 			return &d, nil
 		}
 	}
-	// 没有已连接的 HDMI 时，取 List 排序后的第一个。
+	// ELD 在部分驱动/内核下压根不生成：用户既然接了 HDMI，就该优先 HDMI，
+	// 而不是回落到模拟输出（那样必然没声音）。
+	if firstHDMI != nil {
+		return firstHDMI, nil
+	}
 	d := devs[0]
 	return &d, nil
 }
@@ -241,21 +256,31 @@ func eldConnected(path string) bool {
 	return strings.Trim(s, "0 \t\r\n") != ""
 }
 
-// hdmiSinkConnected 判断声卡的 HDMI 输出是否连接了显示器（存在有效 ELD）。
-func hdmiSinkConnected(card int) bool {
-	for dev := 0; dev < 8; dev++ {
-		pattern := fmt.Sprintf("/proc/asound/card%d/eld#%d.*", card, dev)
-		matches, err := filepath.Glob(pattern)
-		if err != nil {
-			continue
-		}
-		for _, m := range matches {
-			if eldConnected(m) {
-				return true
-			}
+// hdmiDeviceConnected 判断某张声卡的某个 PCM device 是否接了显示器：
+// 该 device 对应的 ELD 文件存在且内容有效。
+// ELD 文件名形如 /proc/asound/card0/eld#3.0，第一个数字是 PCM device 编号。
+func hdmiDeviceConnected(card, device int) bool {
+	matches, err := filepath.Glob(fmt.Sprintf("/proc/asound/card%d/eld#%d.*", card, device))
+	if err != nil {
+		return false
+	}
+	for _, m := range matches {
+		if eldConnected(m) {
+			return true
 		}
 	}
 	return false
+}
+
+// ELDState 返回设备的 HDMI 连接状态描述，供启动日志与诊断展示。
+func ELDState(d Device) string {
+	if d.Kind != KindHDMI {
+		return "非 HDMI 输出"
+	}
+	if hdmiDeviceConnected(d.Card, d.Device) {
+		return "ELD 有效（已接显示器）"
+	}
+	return "ELD 无效（未接显示器，或驱动/内核未生成 ELD）"
 }
 
 // pickControls 从 amixer scontrols 输出中挑出音量控件，按优先级排列。
@@ -300,12 +325,39 @@ func pickControls(scontrols string) []string {
 	return out
 }
 
-// WriteConfig 把设备写成 ALSA 配置片段并写入 path。
-// hdmiout 用 plug 而不是 hw：Chromium 以固定格式（常见 44.1kHz/立体声）打开
-// 命名 PCM，裸 hw 不做法率/声道转换，遇只支持 48kHz 的 HDMI sink 会直接打不开，
-// 表现为「投屏没声音」。plug 让 ALSA 自动重采样，兼容性最好。
-func WriteConfig(path string, dev *Device) error {
-	content := fmt.Sprintf(`# 输出设备: %s (card %d, device %d)
+// systemALSAConfCandidates 是系统 ALSA 主配置的常见位置（Debian/Ubuntu、部分发行版）。
+var systemALSAConfCandidates = []string{
+	"/usr/share/alsa/alsa.conf",
+	"/etc/alsa/alsa.conf",
+}
+
+// systemALSAConf 返回存在的系统 ALSA 主配置文件；都找不到时返回空字符串。
+func systemALSAConf() string {
+	for _, p := range systemALSAConfCandidates {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+// buildConfig 生成 asound.conf 的内容。
+//
+// systemConf 非空时在开头 include 系统主配置，这一步是「接了 HDMI 还没声音」的
+// 关键修复：只要设了 ALSA_CONFIG_PATH，libasound 就**只读**这个文件，系统
+// alsa.conf 里 `pcm.hw` / `pcm.plug` 等基础定义全部丢失，于是
+//
+//	ALSA lib confmisc.c: Unknown PCM hw:0,3
+//	PcmOpen: hdmiout, No such file or directory
+//
+// —— slave 指向的 hw:N,M 根本没有被定义过，整条音频打不开。
+// （12-02 的 chrome.log 就是这个错，当时误判成「设备号变化」。）
+func buildConfig(dev *Device, systemConf string) string {
+	include := ""
+	if systemConf != "" {
+		include = "<" + systemConf + ">\n"
+	}
+	return include + fmt.Sprintf(`# 输出设备: %s (card %d, device %d)
 pcm.%s {
 type plug
 slave.pcm "hw:%d,%d"
@@ -315,6 +367,14 @@ type plug
 slave.pcm "%s"
 }
 `, dev.Name, dev.Card, dev.Device, pcmName, dev.Card, dev.Device, pcmName)
+}
+
+// WriteConfig 把设备写成 ALSA 配置片段并写入 path。
+// hdmiout 用 plug 而不是 hw：Chromium 以固定格式（常见 44.1kHz/立体声）打开
+// 命名 PCM，裸 hw 不做法率/声道转换，遇只支持 48kHz 的 HDMI sink 会直接打不开，
+// 表现为「投屏没声音」。plug 让 ALSA 自动重采样，兼容性最好。
+func WriteConfig(path string, dev *Device) error {
+	content := buildConfig(dev, systemALSAConf())
 	// 原子落盘：Chromium 可能随时读这个文件，避免读到半截配置。
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {

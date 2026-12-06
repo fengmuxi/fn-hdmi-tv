@@ -2,8 +2,11 @@
 package session
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,10 +59,18 @@ func (m *Manager) prepareAudio() {
 		m.log.Warnf("音频准备告警: %v", err)
 		return
 	}
+	// 配置里指定的设备不在了（换卡/设备号漂移）：Select 已回退，这里留一条日志，
+	// 否则「明明选了 HDMI 却在放模拟口」很难看出来。
+	if cfg.AudioDevice != "" && cfg.AudioDevice != "auto" && dev.Key() != cfg.AudioDevice {
+		m.log.Warnf("配置的音频设备 %s 不存在，已回退到 %s", cfg.AudioDevice, dev.Key())
+	}
 
 	// 写 ALSA 配置片段，Chromium 通过 --alsa-output-device=hdmiout 找到它。
-	if err := audio.WriteConfig(m.alsoConfigPath(), dev); err != nil {
+	confPath := m.alsoConfigPath()
+	if err := audio.WriteConfig(confPath, dev); err != nil {
 		m.log.Warnf("写入 ALSA 配置失败: %v", err)
+	} else {
+		m.log.Infof("音频输出: %s（%s），配置已写入 %s", dev.String(), audio.ELDState(*dev), confPath)
 	}
 
 	// 套音量（顺带解除 HDMI 默认静音）。
@@ -175,18 +186,23 @@ func (m *Manager) SetVolume(vol int) error {
 }
 
 // PlayTestSound 通过 CDP 在投屏页面放一段短蜂音（Web Audio）。
+// 面板上的「已播放测试音」只代表页面里 JS 执行成功，不代表声音真的出了 HDMI：
+// hdmiout 打不开（Unknown PCM / 无权访问声卡）时 AudioContext 照样创建成功，
+// 输出只是进了黑洞。所以把上下文挂在 window 上，播放后由 verifyTestAudio
+// 异步核对两层证据（页面音频线程 + 声卡 PCM 内核状态），结果写进 app.log。
 func (m *Manager) PlayTestSound() error {
 	cl := m.cdp()
 	if cl == nil {
 		return fmt.Errorf("浏览器未连接，无法播放测试音")
 	}
-	// AudioContext 蜂音：440Hz 三短响，音量 0.5。
-	// 部分环境 AudioContext 初始是 suspended，需要 resume 后才会出声
-	// （Chromium 已加 --autoplay-policy=no-user-gesture-required，双保险）。
 	script := `(function(){
   var AC = window.AudioContext || window.webkitAudioContext;
-  if (!AC) { throw new Error('此浏览器不支持 Web Audio'); }
-  var ctx = new AC();
+  if (!AC) { return {ok:false, err:'此浏览器不支持 Web Audio'}; }
+  var ctx = window.__fnosTestAudio;
+  if (!ctx || ctx.state === 'closed') {
+    ctx = new AC();
+    window.__fnosTestAudio = ctx;
+  }
   function play(){
     var t = ctx.currentTime;
     for (var i = 0; i < 3; i++) {
@@ -200,17 +216,84 @@ func (m *Manager) PlayTestSound() error {
       o.start(t + i*0.35);
       o.stop(t + i*0.35 + 0.3);
     }
-    return 'beep scheduled';
   }
   if (ctx.state === 'suspended' && ctx.resume) {
-    return ctx.resume().then(play).catch(play);
+    ctx.resume().then(play).catch(play);
+  } else {
+    play();
   }
-  return play();
+  return {ok:true, state:ctx.state, rate:ctx.sampleRate};
 })()`
-	if _, err := cl.Evaluate(script); err != nil {
+	raw, err := cl.Evaluate(script)
+	if err != nil {
 		return err
 	}
+	var res struct {
+		Ok    bool   `json:"ok"`
+		Err   string `json:"err"`
+		State string `json:"state"`
+	}
+	if json.Unmarshal(raw, &res) != nil || !res.Ok {
+		if res.Err != "" {
+			return fmt.Errorf("%s", res.Err)
+		}
+		return fmt.Errorf("页面返回异常，无法播放测试音")
+	}
+	// 播放交给页面；「有没有真的出声」用内核状态回答，不在这条 HTTP 请求里等。
+	go m.verifyTestAudio()
 	return nil
+}
+
+// verifyTestAudio 在测试音播放后的几秒里轮询两层状态，把「到底有没有声音」
+// 变成可查的证据写进 app.log：
+//   - AudioContext.state 不是 running：Chromium 音频线程没起来；
+//   - ctx 在跑但 PCM state 不是 RUNNING：声音没送到声卡——hdmiout 打不开
+//     （Unknown PCM / 无权访问声卡）时正是这个表现，两层区分能直接指出断点。
+func (m *Manager) verifyTestAudio() {
+	dev, err := audio.Select(m.store.Get().AudioDevice)
+	if err != nil {
+		m.log.Warnf("测试音验证失败：没有可用声卡: %v", err)
+		return
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	ctxState := ""
+	for time.Now().Before(deadline) {
+		time.Sleep(300 * time.Millisecond)
+		// AudioContext 挂在 window 上（PlayTestSound 写入），可重复查询。
+		if cl := m.cdp(); cl != nil {
+			if raw, err := cl.Evaluate(`(function(){var c=window.__fnosTestAudio;return c?c.state:'gone';})()`); err == nil {
+				ctxState = strings.Trim(string(raw), `"`)
+			}
+		}
+		if st := pcmState(dev.Card, dev.Device); st == "RUNNING" {
+			m.log.Infof("测试音确认从 %s 输出（PCM state=RUNNING，AudioContext=%s）", dev.Key(), ctxState)
+			return
+		}
+	}
+	switch {
+	case ctxState == "running":
+		m.log.Warnf("测试音在页面里播放了，但声卡 PCM 状态是 %q 不是 RUNNING——声音没送到 HDMI；查 chrome.log 的 ALSA 段（Unknown PCM / Permission denied）", pcmState(dev.Card, dev.Device))
+	case ctxState == "suspended" || ctxState == "interrupted" || ctxState == "closed" || ctxState == "gone":
+		m.log.Warnf("测试音没能真正播放：页面 AudioContext 是 %q（音频输出没有建立）", ctxState)
+	default:
+		m.log.Warnf("测试音验证没拿到证据（AudioContext=%q，PCM=%q）", ctxState, pcmState(dev.Card, dev.Device))
+	}
+}
+
+// pcmState 读声卡某播放设备的内核状态（/proc/asound/cardN/pcmMp/sub0/status，
+// 文件名无零填充）。读不到（设备缺失/权限不足）时返回空串。
+func pcmState(card, device int) string {
+	path := fmt.Sprintf("/proc/asound/card%d/pcm%dp/sub0/status", card, device)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "state:") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "state:"))
+		}
+	}
+	return ""
 }
 
 // audioMarkDirty 标记音频缓存失效（音量刚改过，下次立即刷新）。

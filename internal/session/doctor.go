@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unsafe"
 
+	"fnos-hdmi/internal/audio"
 	"fnos-hdmi/internal/remote"
 )
 
@@ -35,11 +37,13 @@ func (m *Manager) EnvCheck() []Check {
 		out = append(out, Check{Level: level, Name: name, Detail: detail})
 	}
 
-	// 运行身份：应用应以专用用户运行。
+	// 运行身份：privilege run-as 支持 root（飞牛官方能力）。root 下设备、
+	// 虚拟终端、声卡权限全部不受限，投屏这类要摸 DRM/TTY/ALSA 的应用
+	// 以 root 跑最省事；package 模式则依赖 join-groups 与终端权限修复。
 	if os.Geteuid() == 0 {
-		add("warn", "运行身份", "以 root 运行（fnOS 通常以专用用户运行应用，root 下设备权限判断会失真）")
+		add("ok", "运行身份", "以 root 运行，设备/虚拟终端/声卡权限不受限")
 	} else {
-		add("ok", "运行身份", fmt.Sprintf("uid=%d", os.Geteuid()))
+		add("ok", "运行身份", fmt.Sprintf("uid=%d（package 模式，依赖 join-groups 与虚拟终端权限修复）", os.Geteuid()))
 	}
 
 	// 显卡设备：/dev/dri/card0 必须存在且属组可读写。
@@ -88,6 +92,9 @@ func (m *Manager) EnvCheck() []Check {
 		add("ok", "浏览器运行时", "Chromium 可执行文件就位")
 	}
 
+	// 声音输出：声卡选择 + ALSA 配置是否包含系统主配置。
+	out = append(out, m.audioCheck()...)
+
 	// xkbcomp：Xorg（bookworm 21.1.7）启动时硬编码调用 /usr/bin/xkbcomp
 	// 初始化核心键盘，NAS 上没有会 fatal。1.0.17 起随包带真 xkbcomp +
 	// libxkbfile.so.1 + deploy.sh，安装/升级期（root）跑 deploy.sh 落地
@@ -107,6 +114,91 @@ func (m *Manager) EnvCheck() []Check {
 	return out
 }
 
+// audioCheck 检查声音链路：开关、选中设备与 ELD、ALSA 片段是否 include 了
+// 系统主配置。ALSA_CONFIG_PATH 一旦设置，libasound 只读我们的文件，缺了系统
+// alsa.conf 就没有 pcm.hw 定义，Chromium 会报 Unknown PCM hw:N,M，直接没声音。
+func (m *Manager) audioCheck() []Check {
+	cfg := m.store.Get()
+	if !cfg.AudioEnabled {
+		return []Check{{Level: "warn", Name: "声音输出", Detail: "声音输出已关闭"}}
+	}
+	if st, err := os.Stat("/dev/snd"); err != nil || !st.IsDir() {
+		return []Check{{Level: "fail", Name: "声音输出", Detail: "没有 /dev/snd（声卡驱动未加载）"}}
+	}
+	// 声卡节点权限：Debian 系 /dev/snd/* 是 root:audio 0660，运行用户必须属于
+	// audio 组（或 root）才能打开——privilege 的 join-groups 1.0.53 起带 audio，
+	// 老包升级由 install/upgrade_callback 幂等补组；都不在时这里必须标红。
+	if ctl, err := os.Stat("/dev/snd/controlC0"); err == nil {
+		if level, why := sndPermCheck(ctl); level == "fail" {
+			return []Check{{Level: level, Name: "声音输出", Detail: why}}
+		}
+	}
+	dev, err := audio.Select(cfg.AudioDevice)
+	if err != nil {
+		return []Check{{Level: "fail", Name: "声音输出", Detail: "没有可用声卡: " + err.Error()}}
+	}
+	detail := fmt.Sprintf("%s（%s）", dev.String(), audio.ELDState(*dev))
+	level := "ok"
+	conf := m.alsoConfigPath()
+	if b, err := os.ReadFile(conf); err != nil {
+		level = "warn"
+		detail += "；asound.conf 尚未生成（下次启动投屏时写入）"
+	} else if !strings.Contains(string(b), "<") {
+		level = "warn"
+		detail += "；asound.conf 未 include 系统 alsa.conf，hw:N,M 会报 Unknown PCM"
+	}
+	return []Check{{Level: level, Name: "声音输出", Detail: detail}}
+}
+
+// sndPermCheck 判断当前进程能否打开声卡控制节点：
+// root / other 位可读写 / 运行用户在节点属组，三者满足其一即可。
+func sndPermCheck(fi os.FileInfo) (string, string) {
+	if os.Geteuid() == 0 {
+		return "ok", "root 运行，不受组限制"
+	}
+	if fi.Mode().Perm()&0o002 != 0 {
+		return "ok", "设备 other 位可读写"
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && userInGroup(st.Gid) {
+		return "ok", fmt.Sprintf("运行用户已在属组 %d", st.Gid)
+	}
+	return "fail", fmt.Sprintf(
+		"运行用户（uid=%d）无权访问 /dev/snd/controlC0（root:audio 0660）——不在 audio 组时 Chromium 打不开声卡，投屏必然无声；请执行 sudo usermod -aG audio hdmitv 后重启应用",
+		os.Geteuid())
+}
+
+// userInGroup 判断当前进程的补充组里是否含指定 gid。
+func userInGroup(gid uint32) bool {
+	groups, err := os.Getgroups()
+	if err != nil {
+		return false
+	}
+	for _, g := range groups {
+		if uint32(g) == gid {
+			return true
+		}
+	}
+	return false
+}
+
+// vtIoctlWorks 判断内核 VT 子系统对该节点是否真正工作。
+// 部分 NAS 精简内核没有编译 CONFIG_VT：/dev/tty* 节点存在、root 也能打开，
+// 但所有 VT ioctl 一律 ENOTTY（1.0.56 实测）。此时 Xorg 不接管虚拟终端，
+// 画面直接走 DRM master，对投屏无实质影响，只是「切图形模式」永远告警。
+func vtIoctlWorks(vt string) bool {
+	f, err := probeOpenRW(vt)
+	if err != nil {
+		f, err = probeOpen(vt)
+		if err != nil {
+			return false
+		}
+	}
+	defer f.Close()
+	var mode int32
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), vtGetMode, uintptr(unsafe.Pointer(&mode)))
+	return errno != syscall.ENOTTY
+}
+
 // vtCheck 检查虚拟终端，可能返回两条：虚拟终端 与 只写虚拟终端。
 func (m *Manager) vtCheck() []Check {
 	var out []Check
@@ -116,7 +208,11 @@ func (m *Manager) vtCheck() []Check {
 		return out
 	}
 	if vtReadable(vt) {
-		out = append(out, Check{Level: "ok", Name: "虚拟终端", Detail: vtNodeInfo(vt) + "，Xorg 可以正常接管"})
+		if vtIoctlWorks(vt) {
+			out = append(out, Check{Level: "ok", Name: "虚拟终端", Detail: vtNodeInfo(vt) + "，Xorg 可以正常接管"})
+		} else {
+			out = append(out, Check{Level: "warn", Name: "虚拟终端", Detail: vtNodeInfo(vt) + "，但内核 VT 子系统不工作（VT ioctl ENOTTY，NAS 精简内核常见）——Xorg 不接管虚拟终端，投屏画面走 DRM 输出，不受影响"})
+		}
 		return out
 	}
 	// 只写：tty 组默认 0620 的典型场景，必须让用户执行修复命令。
