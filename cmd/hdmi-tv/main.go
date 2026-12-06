@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"fnos-hdmi/internal/config"
@@ -74,6 +75,25 @@ func main() {
 	}
 
 	// 主日志与 Manager.LogPath() 保持一致：var-dir/app.log。
+	// app.log 超限由 logger 自身轮转（保留一份 .1）；子进程与安装日志是
+	// 跨启动追加的，这里在启动期把超过 16MB 的历史文件归档为 .1，
+	// 避免多年累积成几百 MB（面板只读尾部，但文件本身占盘）。
+	xorgDir := filepath.Join(*varDir, "xorg")
+	for _, p := range []string{
+		filepath.Join(*varDir, "install.log"),
+		filepath.Join(*varDir, "chrome.log"),
+		filepath.Join(*varDir, "logs", "chrome.log"),
+	} {
+		logger.RotateOversized(p, 16<<20)
+	}
+	if entries, err := os.ReadDir(xorgDir); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if !e.IsDir() && strings.HasPrefix(name, "xorg") && strings.HasSuffix(name, ".log") {
+				logger.RotateOversized(filepath.Join(xorgDir, name), 16<<20)
+			}
+		}
+	}
 	log := logger.New(filepath.Join(*varDir, "app.log"), store.Get().Debug)
 	defer log.Close()
 

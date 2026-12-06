@@ -267,6 +267,7 @@
   button:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); transform: translateY(-1px); }
   button:active:not(:disabled) { transform: translateY(0) scale(.98); }
   button:disabled { opacity: .45; cursor: not-allowed; }
+  input:disabled, select:disabled { opacity: .5; cursor: not-allowed; }
   button.primary {
     background: linear-gradient(135deg, var(--primary), var(--primary-deep));
     border-color: transparent; color: var(--on-primary); font-weight: 500;
@@ -305,6 +306,18 @@
   .settings-group .field:last-child { margin-bottom: 0; }
   .settings-switches { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px 22px; }
   .settings-switches .switch { margin-bottom: 0; }
+
+  /* 「即时生效」区块：把不归「保存设置」管的项（音量/试听）视觉上单独框出来 */
+  .live-group {
+    margin-top: 16px; padding: 14px 16px; border-radius: 10px;
+    background: var(--card2); border-left: 3px solid var(--primary);
+  }
+  .live-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; margin-bottom: 12px; }
+  .live-head .muted { font-size: 12px; }
+  .live-tag {
+    flex: none; font-size: 11px; font-weight: 600; color: var(--primary);
+    background: var(--primary-soft); border-radius: 6px; padding: 2px 8px;
+  }
 
   /* 键值对 */
   .kv { display: grid; grid-template-columns: 120px 1fr; gap: 8px 14px; font-size: 13px; margin: 0; }
@@ -409,6 +422,29 @@
     font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
+
+  /* 日志页：文件列表 + 查看器工具条 + 级别着色 */
+  .log-list { display: grid; gap: 8px; margin-bottom: 4px; }
+  .log-row {
+    display: flex; align-items: center; gap: 10px;
+    border: 1px solid var(--border); border-radius: 10px;
+    padding: 9px 12px; background: var(--card2);
+  }
+  .log-row .t { flex: 1; min-width: 0; }
+  .log-row .t b { display: block; font-size: 13px; font-weight: 600; color: var(--text); }
+  .log-row .t span { font-size: 12px; color: var(--muted); }
+  .log-row button { flex: none; }
+  .log-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .log-toolbar input {
+    flex: 1; min-width: 140px; margin: 0; padding: 7px 10px;
+    border: 1px solid var(--border); border-radius: 8px; background: var(--card2); color: var(--text);
+  }
+  .log-toolbar select { margin: 0; }
+  .log-toolbar .muted { font-size: 12px; }
+  #logText .log-err { color: var(--danger); font-weight: 600; }
+  #logText .log-warn { color: #b45309; }
+  #logText .log-dbg { color: var(--muted); }
+  html[data-theme="dark"] #logText .log-warn { color: #fbbf24; }
 
   /* 触控板 */
   .trackpad {
@@ -886,6 +922,51 @@
         </div>
       </div>
 
+      <div class="settings-group">
+        <h3>声音输出</h3>
+        <p class="hint" style="margin-top:0">
+          投屏页面里的声音默认从 HDMI 送出，也就是电视/显示器自带的扬声器。
+        </p>
+        <div class="settings-switches">
+          <div class="switch">
+            <input type="checkbox" id="audioEnabled"><label for="audioEnabled">启用 HDMI 声音输出</label>
+          </div>
+        </div>
+        <div class="grid" style="margin-top:14px">
+          <div class="field">
+            <label for="audioDevice">输出设备</label>
+            <select id="audioDevice"><option value="auto">自动选择（优先 HDMI）</option></select>
+            <div class="hint">开关与设备都由下方「保存设置」统一提交；投屏运行中会自动重启一次使其生效。</div>
+            <div class="hint" id="audioDeviceNow" style="margin-top:2px">当前输出：—</div>
+          </div>
+          <div class="field">
+            <label for="audioBufferMs">音频缓冲 <span id="audioBufferMsVal" class="muted"></span></label>
+            <input type="range" id="audioBufferMs" min="20" max="500" step="10" value="100">
+            <div class="hint">音画同步对准：默认基线 100ms。<b>声音滞后于画面 → 向左拖小</b>（缓冲变小，声音提前）；声音反而超前了 → 向右拖大（声音滞后更多）。由「保存设置」提交，重启投屏生效。</div>
+          </div>
+        </div>
+        <div class="live-group">
+          <div class="live-head">
+            <span class="live-tag">即时生效</span>
+            <span class="muted">下面两项不受「保存设置」控制，改完立刻起作用。</span>
+          </div>
+          <div class="grid">
+            <div class="field">
+              <label for="audioVolume">音量 <span id="audioVolumeVal" class="muted"></span></label>
+              <input type="range" id="audioVolume" min="0" max="100" step="1" value="100">
+              <div class="hint" id="audioNote">拖动即生效，同时写回配置。</div>
+            </div>
+            <div class="field">
+              <label>试听</label>
+              <div class="row" style="margin-top:4px">
+                <button id="btnTestSound">播放测试音</button>
+                <span id="audioHint" class="muted"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="row" style="margin-top:20px">
         <button id="btnSave" class="primary">保存设置</button>
         <span id="saveHint" class="muted"></span>
@@ -904,52 +985,18 @@
       </div>
       <p class="hint" id="themeDetected" style="margin-bottom:0"></p>
     </div>
-
-    <div class="card">
-      <h2>声音输出</h2>
-      <p class="muted" style="margin-top:0">
-        投屏页面里的声音默认从 HDMI 送出，也就是电视/显示器自带的扬声器。
-      </p>
-      <div class="switch">
-        <input type="checkbox" id="audioEnabled"><label for="audioEnabled">启用 HDMI 声音输出</label>
-      </div>
-      <div class="grid">
-        <div>
-          <div class="field">
-            <label for="audioDevice">输出设备</label>
-            <select id="audioDevice"><option value="auto">自动选择（优先 HDMI）</option></select>
-            <div class="hint">改动后需要停止并重新启动投屏才生效。</div>
-          </div>
-        </div>
-        <div>
-          <div class="field">
-            <label for="audioVolume">音量 <span id="audioVolumeVal" class="muted"></span></label>
-            <input type="range" id="audioVolume" min="0" max="100" step="1" value="100">
-            <div class="hint" id="audioNote">投屏运行时拖动滑块可立即生效。</div>
-          </div>
-        </div>
-      </div>
-      <div class="row">
-        <button id="btnTestSound">播放测试音</button>
-        <span id="audioHint" class="muted"></span>
-      </div>
-    </div>
   </section>
 
   <!-- ============ 日志 ============ -->
   <section class="tab-panel" id="panel-logs">
     <div class="card">
       <h2>日志</h2>
-      <p class="hint" style="margin-top:0">启动失败时把对应日志截图或复制出来，能直接定位原因。</p>
-      <div class="row">
-        <button data-log="xorg" data-title="Xorg 日志">Xorg 日志</button>
-        <button data-log="xorg1" data-title="Xorg 第 1 次尝试">尝试 1</button>
-        <button data-log="xorg2" data-title="Xorg 第 2 次尝试">尝试 2</button>
-        <button data-log="chrome" data-title="浏览器日志">浏览器日志</button>
-        <button data-log="daemon" data-title="守护进程日志">守护进程日志</button>
-        <button data-log="app" data-title="应用启停日志">启停日志</button>
-        <button data-log="install" data-title="安装日志">安装日志</button>
-      </div>
+      <p class="hint" style="margin-top:0">
+        全部日志文件集中在一处：每份显示大小与最近更新时间，点「查看」打开带级别着色、关键字过滤的查看器。
+        超过上限的历史日志会自动归档为 <code>*.log.1</code>（各保留一份，不再无限增长）。
+      </p>
+      <div id="logList" class="log-list">加载中…</div>
+      <p class="hint" id="logListHint" style="margin-bottom:0"></p>
     </div>
   </section>
 </div>
@@ -960,10 +1007,22 @@
       <span id="logTitle">日志</span>
       <button id="logClose">关闭</button>
     </div>
+    <div class="log-toolbar">
+      <select id="logLevel" title="按级别过滤；浏览器/Xorg 是原生日志、没有级别标记，此时下拉不可用">
+        <option value="">全部级别</option>
+        <option value="ERROR">ERROR</option>
+        <option value="WARN">WARN</option>
+        <option value="INFO">INFO</option>
+        <option value="DEBUG">DEBUG</option>
+      </select>
+      <input id="logFilter" type="text" placeholder="按关键字过滤行…">
+      <button id="logRefresh">刷新</button>
+      <span id="logCount" class="muted"></span>
+    </div>
     <pre id="logText">加载中…</pre>
     <div class="row">
-      <button id="logCopy">复制全文</button>
-      <button id="logDownload">下载</button>
+      <button id="logCopy">复制当前显示</button>
+      <button id="logDownload">下载全文</button>
       <span id="logHint" class="muted"></span>
     </div>
   </div>
@@ -993,6 +1052,8 @@
         if (on) { btn = t; }
       });
       if (btn) { moveInk(btn); }
+      // 日志页每次切入都刷新文件列表（大小/更新时间会变）。
+      if (name === 'logs' && typeof loadLogList === 'function') { loadLogList(); }
       if (history.replaceState) { history.replaceState(null, '', '#' + name); }
     }
     tabs.forEach(function (t) {
@@ -1452,8 +1513,17 @@
     }
 
     var note = a.note || '';
-    if (a.device) { note = '当前输出：' + a.device + (note ? '；' + note : ''); }
-    $('audioNote').textContent = note || '未检测到可用声卡，投屏将没有声音。';
+    $('audioDeviceNow').textContent = a.device ? '当前输出：' + a.device : '当前输出：未检测到可用声卡';
+    $('audioNote').textContent = note || '拖动即生效，同时写回配置。';
+  }
+
+  // 声音关闭时设备/音量/试听都是无效操作：一并禁用，避免调了没反应还以为坏了。
+  function syncAudioState() {
+    var on = $('audioEnabled').checked;
+    $('audioDevice').disabled = !on;
+    $('audioVolume').disabled = !on;
+    $('audioBufferMs').disabled = !on;
+    $('btnTestSound').disabled = !on;
   }
 
   function fillForm(c) {
@@ -1478,10 +1548,15 @@
     applyTheme(c.panelTheme || 'auto');
     $('audioEnabled').checked = c.audioEnabled !== false;
     cfgAudioDevice = c.audioDevice || 'auto';
+    var abm = (typeof c.audioBufferMs === 'number' && c.audioBufferMs >= 20 && c.audioBufferMs <= 500 ? c.audioBufferMs : 100);
+    $('audioBufferMs').value = abm;
+    $('audioBufferMsVal').textContent = abm + ' ms';
+    paintRange($('audioBufferMs'));
     var vol = (typeof c.audioVolume === 'number' ? c.audioVolume : 100);
     $('audioVolume').value = vol;
     $('audioVolumeVal').textContent = vol + '%';
     paintRange($('audioVolume'));
+    syncAudioState();
   }
 
   function saveForm() {
@@ -1505,6 +1580,7 @@
       audioEnabled: $('audioEnabled').checked,
       audioDevice: $('audioDevice').value,
       audioVolume: parseInt($('audioVolume').value || '100', 10),
+      audioBufferMs: parseInt($('audioBufferMs').value || '100', 10) || 100,
       autoStart: $('autoStart').checked,
       keepAlive: $('keepAlive').checked,
       previewMode: $('previewMode').value || 'auto',
@@ -1607,48 +1683,182 @@
   }
 
   // ---------------------------------------------------------------------
-  // 日志弹窗
+  // 日志系统：文件列表（/api/logs/list）+ 查看器（级别着色/过滤/下载）
   // ---------------------------------------------------------------------
   var logName = '';
+  var logRows = [];
+  var logHasLevel = false;
+  var logLevelRe = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}\s+\[(DEBUG|INFO|WARN|ERROR)\]/;
 
   function closeLog() { $('logModal').style.display = 'none'; }
 
+  function escapeHtml(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function fmtLogSize(n) {
+    if (n >= 1048576) { return (Math.round(n / 104857.6) / 10) + ' MB'; }
+    if (n >= 1024) { return (Math.round(n / 102.4) / 10) + ' KB'; }
+    return n + ' B';
+  }
+
+  function fmtLogTime(sec) {
+    if (!sec) { return '—'; }
+    var d = new Date(sec * 1000);
+    function p(v) { return (v < 10 ? '0' : '') + v; }
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+      ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  // 日志文件列表：哪份日志在涨、哪份还没产生，一眼可见。
+  function loadLogList() {
+    var box = $('logList');
+    request('logs/list').then(function (rows) {
+      if (!Array.isArray(rows) || !rows.length) {
+        box.textContent = '没有已知日志。';
+        return;
+      }
+      box.innerHTML = '';
+      rows.forEach(function (r) {
+        var row = document.createElement('div');
+        row.className = 'log-row';
+        var t = document.createElement('div');
+        t.className = 't';
+        var b = document.createElement('b');
+        b.textContent = r.title;
+        var s = document.createElement('span');
+        s.textContent = r.exists
+          ? fmtLogSize(r.size || 0) + ' · 更新于 ' + fmtLogTime(r.mtime) + ' · ' + r.name
+          : '尚未产生';
+        t.appendChild(b);
+        t.appendChild(s);
+        var view = document.createElement('button');
+        view.textContent = '查看';
+        view.disabled = !r.exists;
+        view.addEventListener('click', function () { openLog(r.name, r.title); });
+        var dl = document.createElement('button');
+        dl.textContent = '下载';
+        dl.disabled = !r.exists;
+        dl.addEventListener('click', function () { downloadLog(r.name, r.title); });
+        row.appendChild(t);
+        row.appendChild(view);
+        row.appendChild(dl);
+        box.appendChild(row);
+      });
+      $('logListHint').textContent =
+        '大文件默认显示末尾 192KB；在查看器里点「下载全文」可拿完整文件（含归档前的主体内容）。';
+    }).catch(function (e) {
+      box.textContent = '加载日志列表失败：' + (e && e.message ? e.message : e);
+    });
+  }
+
   function openLog(name, title) {
     logName = name;
+    logRows = [];
+    logHasLevel = false;
     $('logTitle').textContent = title || ('日志：' + name);
-    $('logText').textContent = '加载中…';
+    $('logLevel').value = '';
+    $('logFilter').value = '';
+    $('logCount').textContent = '';
     $('logHint').textContent = '';
     $('logModal').style.display = 'flex';
+    refreshLog();
+  }
 
-    fetch(apiURL('logs?name=' + encodeURIComponent(name)), { cache: 'no-store' })
+  function refreshLog() {
+    if (!logName) { return; }
+    $('logText').textContent = '加载中…';
+    $('logCount').textContent = '';
+    fetch(apiURL('logs?name=' + encodeURIComponent(logName)), { cache: 'no-store' })
       .then(function (r) {
         if (!r.ok) { throw new Error('HTTP ' + r.status + '，日志可能还没产生'); }
         var size = parseInt(r.headers.get('X-Log-Size') || '0', 10) || 0;
         var truncated = r.headers.get('X-Log-Truncated') === '1';
+        var tailKB = r.headers.get('X-Log-Tail') || '192';
         return r.text().then(function (text) {
-          return { text: text, size: size, truncated: truncated };
+          return { text: text, size: size, truncated: truncated, tailKB: tailKB };
         });
       })
       .then(function (res) {
-        var el = $('logText');
-        el.textContent = res.text || '（日志为空）';
-        // 大日志只给尾部，打开就停在最新一行，省得手动滚几千行。
-        el.scrollTop = el.scrollHeight;
-        if (res.truncated) {
-          $('logHint').textContent = '日志共 ' + (Math.round(res.size / 104857.6) / 10)
-            + ' MB，这里只显示最后 192 KB。';
-        }
+        logRows = res.text ? res.text.split('\n') : [];
+        while (logRows.length && logRows[logRows.length - 1] === '') { logRows.pop(); }
+        logHasLevel = logRows.some(function (l) { return logLevelRe.test(l); });
+        // 浏览器/Xorg 是原生日志、没有级别标记：级别下拉禁用，避免「选了没反应」。
+        $('logLevel').disabled = !logHasLevel;
+        $('logHint').textContent = res.truncated
+          ? '日志共 ' + (Math.round(res.size / 104857.6) / 10) + ' MB，当前显示末尾 ' + res.tailKB + ' KB。'
+          : '';
+        renderLog();
       })
-      .catch(function (e) { $('logText').textContent = '读取日志失败：' + (e && e.message ? e.message : e); });
+      .catch(function (e) {
+        logRows = [];
+        logHasLevel = false;
+        $('logLevel').disabled = true;
+        renderLog();
+        $('logText').textContent = '读取日志失败：' + (e && e.message ? e.message : e);
+      });
+  }
+
+  // 着色渲染：带级别的行按 ERROR/WARN/DEBUG 上色，级别与关键字即时过滤。
+  // 192KB ≈ 2000 行，逐行包 span 的成本可以忽略。
+  function renderLog() {
+    var el = $('logText');
+    if (!logRows.length) { return; }
+    var lv = $('logLevel').value;
+    var kw = $('logFilter').value.trim().toLowerCase();
+    var total = logRows.length;
+    var shown = 0;
+    var parts = [];
+    for (var i = 0; i < total; i++) {
+      var line = logRows[i];
+      var m = line.match(logLevelRe);
+      var level = m ? m[1] : '';
+      if (lv && level !== lv) { continue; }
+      if (kw && line.toLowerCase().indexOf(kw) < 0) { continue; }
+      shown++;
+      var cls = level === 'ERROR' ? 'log-err' : level === 'WARN' ? 'log-warn' : level === 'DEBUG' ? 'log-dbg' : '';
+      parts.push(cls ? '<span class="' + cls + '">' + escapeHtml(line) + '</span>' : escapeHtml(line));
+    }
+    el.innerHTML = parts.length ? parts.join('\n') : '（无匹配行）';
+    el.scrollTop = el.scrollHeight;
+    $('logCount').textContent = '显示 ' + shown + ' / ' + total + ' 行';
+  }
+
+  // 过滤后的行（与查看器当前显示一致），复制/下载共用。
+  function visibleLogLines() {
+    var lv = $('logLevel').value;
+    var kw = $('logFilter').value.trim().toLowerCase();
+    var out = [];
+    for (var i = 0; i < logRows.length; i++) {
+      var m = logRows[i].match(logLevelRe);
+      var level = m ? m[1] : '';
+      if (lv && level !== lv) { continue; }
+      if (kw && logRows[i].toLowerCase().indexOf(kw) < 0) { continue; }
+      out.push(logRows[i]);
+    }
+    return out;
+  }
+
+  function downloadLog(name, title) {
+    var a = document.createElement('a');
+    a.href = apiURL('logs?name=' + encodeURIComponent(name) + '&download=1');
+    a.download = (title || name || 'log') + '-' + new Date().toISOString().slice(0, 10) + '.log';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { document.body.removeChild(a); }, 1000);
   }
 
   $('logClose').addEventListener('click', closeLog);
   $('logModal').addEventListener('click', function (ev) {
     if (ev.target === this) { closeLog(); }
   });
+  $('logLevel').addEventListener('change', renderLog);
+  $('logFilter').addEventListener('input', renderLog);
+  $('logRefresh').addEventListener('click', refreshLog);
 
   $('logCopy').addEventListener('click', function () {
-    var text = $('logText').textContent || '';
+    // 复制查看器当前显示的内容（已按级别/关键字过滤），保持所见即所得。
+    var text = visibleLogLines().join('\n');
     var done = function () { $('logHint').textContent = '已复制'; };
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(done, function () { $('logHint').textContent = '复制失败，请长按选择'; });
@@ -1664,19 +1874,7 @@
   });
 
   $('logDownload').addEventListener('click', function () {
-    var blob = new Blob([$('logText').textContent || ''], { type: 'text/plain;charset=utf-8' });
-    var a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = (logName || 'log') + '.log';
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(function () { URL.revokeObjectURL(a.href); document.body.removeChild(a); }, 1000);
-  });
-
-  Array.prototype.forEach.call(document.querySelectorAll('[data-log]'), function (btn) {
-    btn.addEventListener('click', function () {
-      openLog(this.getAttribute('data-log'), this.getAttribute('data-title'));
-    });
+    downloadLog(logName, $('logTitle').textContent);
   });
 
   // 复制修复命令：网关是 http 时 clipboard API 不可用，退回 textarea。
@@ -1760,6 +1958,12 @@
     var p = (el.value - el.min) / (el.max - el.min) * 100;
     el.style.background = 'linear-gradient(90deg, var(--primary) ' + p + '%, var(--range-track) ' + p + '%)';
   }
+  $('audioEnabled').addEventListener('change', syncAudioState);
+  // 音频缓冲滑杆：实时显示毫秒值（基线 100ms）。
+  $('audioBufferMs').addEventListener('input', function () {
+    $('audioBufferMsVal').textContent = (parseInt(this.value, 10) || 100) + ' ms';
+    paintRange(this);
+  });
   $('audioVolume').addEventListener('input', function () {
     $('audioVolumeVal').textContent = this.value + '%';
     paintRange(this);
@@ -1790,7 +1994,7 @@
     }).catch(function (e) {
       $('audioHint').textContent = '';
       showAlert('测试失败：' + e, false);
-    }).finally(function () { self.disabled = false; });
+    }).finally(function () { syncAudioState(); });
   });
   $('btnSave').addEventListener('click', function () {
     var self = this;

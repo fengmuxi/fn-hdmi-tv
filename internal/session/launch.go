@@ -88,6 +88,9 @@ func (m *Manager) startXorg() error {
 			m.log.Warnf("归档上一次 Xorg 日志失败: %v", err)
 		}
 		m.checkDisplay()
+		// X 已就绪：先把原生指针藏起来。预览是 CDP 截图、看不到 X 指针，
+		// 不隐藏的话 HDMI 画面上会一直挂着黑色箭头（用户看到两端口径不一致）。
+		m.hideNativeCursor()
 		return nil
 	}
 
@@ -102,9 +105,30 @@ func (m *Manager) startXorg() error {
 	return lastErr
 }
 
-// xorgLogFile 返回第 i 次尝试的 Xorg 日志路径。
+// xorgLogFile 返回当前运行身份下 Xorg 的全量日志路径。
+//   - root（privilege run-as: root）：Xorg 默认写 /var/log/Xorg.n.log，
+//     且 -logfile 选项仅 root 可用——tryXorg 会传参把日志固定到包内路径，
+//     诊断读这里；
+//   - 非 root：-logfile 不可用（man 明确仅 root 可用），Xorg 详细日志固定写
+//     默认位置 $XDG_DATA_HOME/xorg/Xorg.<n>.log，未设置 XDG_DATA_HOME 时为
+//     $HOME/.local/share/xorg/（HOME 由 xorgEnvWith 指到 VarDir），读这里。
+//     stderr 非 tty 时 Xorg 不把日志镜像到 stdout，stdout 重定向只能收到
+//     启动头部与退出行（2026-12-05 排障实证：RANDR 异常的完整现场全在
+//     Xorg.99.log，重定向收集的 xorg1.log 只有头部）。
+//     每次尝试启动前都会清掉旧文件（见 tryXorg），读到的即最近一次尝试。
 func (m *Manager) xorgLogFile(i int) string {
-	return filepath.Join(m.paths.XorgConfDir(), fmt.Sprintf("xorg%d.log", i))
+	if os.Geteuid() == 0 {
+		return filepath.Join(m.paths.XorgConfDir(), fmt.Sprintf("xorg%d.log", i))
+	}
+	return filepath.Join(m.paths.VarDir, ".local", "share", "xorg",
+		"Xorg."+trimColon(xorgDisplay)+".log")
+}
+
+// xorgStdoutFile 返回第 i 次尝试的 Xorg stdout/stderr 落盘路径。
+// Xorg 详细日志写它自己的默认路径（xorgLogFile），stdout 只剩头部与退出行，
+// 单独存放避免与 Xorg 自持的日志句柄交叉写同一文件。
+func (m *Manager) xorgStdoutFile(i int) string {
+	return filepath.Join(m.paths.XorgConfDir(), fmt.Sprintf("xorg%d.stdout.log", i))
 }
 
 // tryXorg 单次 Xorg 启动尝试：写配置、写 Xauth、起进程、等 :99 就绪。
@@ -132,6 +156,14 @@ func (m *Manager) tryXorg(i int, hookVT bool) (bool, error) {
 		return false, fmt.Errorf("创建 Xorg 运行目录失败: %w", err)
 	}
 
+	// Xorg 详细日志走它自己的默认路径（见 xorgLogFile）。启动前建好目录并
+	// 清掉旧文件，保证失败后读到的就是本次尝试的内容，不受残留干扰。
+	logDir := filepath.Dir(m.xorgLogFile(i))
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		m.log.Warnf("创建 Xorg 日志目录失败: %v", err)
+	}
+	_ = os.Remove(m.xorgLogFile(i))
+
 	// 写 xorg.conf。
 	confPath := filepath.Join(xorgDir, "xorg.conf")
 	if err := os.WriteFile(confPath, []byte(m.xorgConfigFor()), 0o644); err != nil {
@@ -149,13 +181,18 @@ func (m *Manager) tryXorg(i int, hookVT bool) (bool, error) {
 	env := m.xorgEnvWith(hookVT)
 	env = append(env, "XAUTHORITY="+xauthPath, "DISPLAY="+xorgDisplay)
 
-	p, err := startProc("Xorg", m.xorgLogFile(i), func(pp *proc, e error) {
+	args := []string{xorgDisplay, "-config", confPath,
+		"-modulepath", m.paths.XorgLibDir(), "-novtswitch", "-noreset"}
+	if os.Geteuid() == 0 {
+		// root 运行（privilege run-as: root）：该选项仅 root 可用；root 下
+		// Xorg 默认日志在 /var/log/，传参把详细日志固定到包内诊断路径。
+		args = append(args, "-logfile", m.xorgLogFile(i))
+	}
+	p, err := startProc("Xorg", m.xorgStdoutFile(i), func(pp *proc, e error) {
 		if !isNoiseErr(e) {
 			m.log.Warnf("Xorg 进程已退出: %v", e)
 		}
-	}, env, "", m.paths.XorgBin(),
-		xorgDisplay, "-config", confPath,
-		"-modulepath", m.paths.XorgLibDir(), "-novtswitch")
+	}, env, "", m.paths.XorgBin(), args...)
 	if err != nil {
 		return false, fmt.Errorf("启动 Xorg 失败: %w", err)
 	}
@@ -215,12 +252,46 @@ func (m *Manager) xorgDeathError(p *proc, i int) error {
 	return fmt.Errorf("Xorg 启动失败: %s", describeExit("Xorg", p.exitErr()))
 }
 
+// hideNativeCursor 隐藏 X 原生鼠标指针（HDMI 画面上的黑色箭头）。
+// 预览走 CDP 截图，本来就不含 X 指针；投屏画面靠页面里注入的红圈当光标，
+// 原生指针必须不显示，否则电视上一直挂着个关不掉的鼠标。
+// 用 XFixes HideCursor 对 root 生效（整块屏幕），扩展不可用时只记告警——
+// 页面脚本里的 cursor:none 样式仍让 Chromium 自己用透明光标兜底。
+func (m *Manager) hideNativeCursor() {
+	// 只要 X 握手成功即可，不要求 RandR（未接输出时服务器可能不广播 RANDR）。
+	conn, err := x11ProbeBasic(xorgDisplay, filepath.Join(m.paths.XorgConfDir(), ".Xauthority"))
+	if err != nil {
+		m.log.Warnf("隐藏原生鼠标指针失败（连接 %s 出错）: %v", xorgDisplay, err)
+		return
+	}
+	if err := conn.HideCursor(); err != nil {
+		_ = conn.Close()
+		m.log.Warnf("隐藏原生鼠标指针失败: %v", err)
+		return
+	}
+	// 连接必须常驻：XFixes 的隐藏状态按客户端维护，发完就断可能被服务器清掉，
+	// 指针会在下一次光标更新时重新冒出来。stopXorg 里统一关闭。
+	m.mu.Lock()
+	old := m.xcur
+	m.xcur = conn
+	m.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	m.log.Infof("已隐藏 X 原生鼠标指针（投屏画面仅显示虚拟红圈）")
+}
+
 // stopXorg 回收 Xorg 并把控制台切回文本模式。
 func (m *Manager) stopXorg() {
 	m.mu.Lock()
+	xc := m.xcur
+	m.xcur = nil
 	p := m.xorgProc
 	m.xorgProc = nil
 	m.mu.Unlock()
+	if xc != nil {
+		_ = xc.Close()
+	}
 	if p == nil {
 		return
 	}
@@ -257,6 +328,9 @@ func setConsoleMode(vt string, mode int) error {
 	defer f.Close()
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), vtSetMode, uintptr(mode))
 	if errno != 0 {
+		if errno == syscall.ENOTTY {
+			return fmt.Errorf("VT_SETMODE %s 失败: %v（该节点不是可工作的虚拟终端或内核无 VT 子系统，NAS 精简内核常见；投屏画面走 DRM 输出，不受影响）", vt, errno)
+		}
 		return fmt.Errorf("VT_SETMODE %s 失败: %v", vt, errno)
 	}
 	return nil
@@ -658,30 +732,58 @@ func (m *Manager) chromeArgs() []string {
 		"--disable-infobars",
 		"--disable-session-crashed-bubble",
 		"--disable-dev-shm-usage",
-		// 包内 Xorg 刻意禁用 GLX（runtime/lib 无可用 GL 驱动），Chromium 的
-		// GPU 进程初始化 EGL/GLX 必然失败并反复退出（chrome.log「Exiting GPU
-		// process due to errors during initialization」），首启阶段页面目标被
-		// 反复重建，CDP 附加窗口拿不到稳定目标。直接禁 GPU 走软件渲染：
-		// 投屏输出走 Xorg 帧缓冲（HDMI 出口）、预览走 CDP 截图，均与浏览器
-		// GPU 无关；unsafe-swiftshader 兜底 WebGL（旧版 Chromium 不识别则忽略）。
+		// 翻译 UI：页面语言与浏览器语言不一致时，Chromium 会在右上角挂出翻译
+		// 图标/气泡（"是否翻译此页"）。电视上没有鼠标可点，这个气泡既关不掉
+		// 又盖在画面上。三层修复（1.0.66）：--lang 固定中文界面 + 老版本
+		// （≤M70）标准开关 --disable-translate + 环境变量 LANG=zh_CN.UTF-8
+		// （见 chromeEnv；NAS 守护进程环境常是 C/POSIX）。新版 feature 名对
+		// 这份 Chromium 无效但无害，保留作多版本兼容。
+		"--lang=zh-CN",
+		"--disable-translate",
+		"--disable-features=Translate,TranslateUI,TranslateContent,BubbleTranslateUI",
+		// 视频解码实验已回退（1.0.67→下一版）：启用 GPU 进程 + ANGLE/SwiftShader
+		// 后实机反而更卡（用户描述「变成 PPT」）——GPU 进程往返 + 软件光栅化
+		// 比原来的直接软件渲染更慢，这台 NAS 不适合启用 GPU 进程。
+		// 恢复 --disable-gpu：投屏输出走 Xorg 帧缓冲、预览走 CDP 截图，
+		// 都与浏览器 GPU 无关；unsafe-swiftshader 兜底 WebGL。
 		"--disable-gpu",
 		"--enable-unsafe-swiftshader",
 		// 电视场景没有"用户手势"：页面里的提示音、通知音、测试音都应当能直接播。
 		// 不加这个 Chromium 会把 AudioContext 挂起，测试音按钮看起来"没反应"。
 		"--autoplay-policy=no-user-gesture-required",
 	}
+	// root 运行（privilege run-as: root）时 Chromium 硬性拒绝启动
+	// （"Running as root without --no-sandbox is not supported"），必须显式放开。
+	// 投屏浏览器在 NAS 受控内网环境、只渲染用户指定的目标页，风险可控。
+	if os.Geteuid() == 0 {
+		args = append(args, "--no-sandbox")
+	}
 	// 未接 HDMI 时 Xorg 虚拟屏可能尚未长到配置尺寸；显式给窗口同样大小，
 	// 避免 Chromium 用自己的 1004×748 默认窗口，导致预览布局比电脑端窄。
 	vw, vh := virtualSize(cfg)
 	args = append(args, fmt.Sprintf("--window-size=%d,%d", vw, vh), "--window-position=0,0")
 	if cfg.Fullscreen {
-		args = append(args, "--start-fullscreen")
+		// 用 --kiosk 而不是 --start-fullscreen：后者仍保留浏览器 UI，鼠标移到
+		// 屏幕顶部时工具栏会浮出来（翻译图标、扩展、书签栏都在那里），电视端
+		// 既不需要也没法关。--kiosk 不渲染任何浏览器界面，只留页面本身。
+		args = append(args, "--kiosk")
 	}
 	args = append(args, fmt.Sprintf("--force-device-scale-factor=%g", m.displayScale()))
 	// 只有 asound.conf 真的写出来了才指定 hdmiout：否则 Chromium 会去打开一个
 	// 不存在的 PCM，结果连系统默认输出都用不上（声音全没）。
 	if cfg.AudioEnabled && fileExists(m.alsoConfigPath()) {
 		args = append(args, "--alsa-output-device=hdmiout")
+	}
+	// 音频缓冲基线 100ms（总是显式设置，滑杆以此为参考点）：声音滞后于画面
+	// 时向左调小让声音提前，向右调大则声音滞后更多。换算按 48kHz/立体声/
+	// 16bit ≈ 192 字节每毫秒；44.1kHz 差约 8%，作补偿滑杆够用。越界值钳制。
+	if ms := cfg.AudioBufferMs; ms > 0 {
+		if ms < 20 {
+			ms = 20
+		} else if ms > 500 {
+			ms = 500
+		}
+		args = append(args, fmt.Sprintf("--audio-buffer-size=%d", ms*192))
 	}
 	args = append(args, target)
 
@@ -703,6 +805,10 @@ func (m *Manager) chromeEnv() []string {
 	env := []string{
 		"HOME=" + m.paths.VarDir,
 		"PATH=" + envLookup("PATH", "/usr/bin:/bin"),
+		// LANG 兜底为中文：NAS 守护进程环境常是 C/POSIX，Chromium 的 locale
+		// 探测会跟随环境变量（--lang 之外的一层）；否则界面语言判定不稳定，
+		// 中文页面会被挂出翻译提示（1.0.64 实测残留）。显式设置无害。
+		"LANG=zh_CN.UTF-8",
 		"LD_LIBRARY_PATH=" + m.paths.LibDir(),
 		"DISPLAY=" + xorgDisplay,
 		"XAUTHORITY=" + filepath.Join(m.paths.XorgConfDir(), ".Xauthority"),

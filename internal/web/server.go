@@ -15,15 +15,43 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"time"
 
 	"fnos-hdmi/internal/config"
 	"fnos-hdmi/internal/logger"
 	"fnos-hdmi/internal/session"
 )
 
-// logTailBytes 是单次日志回传的最大字节数（面板只显示末尾，避免大文件卡死浏览器）。
+// logTailBytes 是单次日志回传的默认字节数（面板只显示末尾，避免大文件卡死浏览器）。
+// 可用 /api/logs?tail=NNN（KB）临时调大，上限 2MB。
 const logTailBytes = 192 * 1024
+
+// logCatalog 是日志白名单与展示名：面板日志页、/api/logs、/api/logs/list 共用。
+// 顺序即面板列表展示顺序（最常看的在前）。
+var logCatalog = []struct {
+	Name  string
+	Title string
+}{
+	{"app", "应用日志"},
+	{"daemon", "守护进程日志"},
+	{"chrome", "浏览器日志"},
+	{"xorg", "Xorg 日志"},
+	{"xorg1", "Xorg 第 1 次尝试"},
+	{"xorg2", "Xorg 第 2 次尝试"},
+	{"install", "安装日志"},
+}
+
+// logTitle 查展示名；name 不在白名单时第二个返回值为 false。
+func logTitle(name string) (string, bool) {
+	for _, it := range logCatalog {
+		if it.Name == name {
+			return it.Title, true
+		}
+	}
+	return "", false
+}
 
 // panelHTML 是完整提取的原始面板页面，返回前会替换模板占位符。
 //
@@ -116,6 +144,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/input", s.handleInput)
 	mux.HandleFunc("GET /api/devices", s.handleDevices)
 	mux.HandleFunc("GET /api/logs", s.handleLogs)
+	mux.HandleFunc("GET /api/logs/list", s.handleLogList)
 	mux.HandleFunc("GET /api/audio", s.handleAudio)
 	mux.HandleFunc("POST /api/audio/volume", s.handleAudioVolume)
 	mux.HandleFunc("POST /api/audio/test", s.handleAudioTest)
@@ -368,6 +397,7 @@ func configNeedsRestart(a, b config.Config) bool {
 		a.AutoLogin != b.AutoLogin ||
 		a.AudioEnabled != b.AudioEnabled ||
 		a.AudioDevice != b.AudioDevice ||
+		a.AudioBufferMs != b.AudioBufferMs ||
 		a.AutoStart != b.AutoStart ||
 		a.KeepAlive != b.KeepAlive
 }
@@ -454,17 +484,9 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"devices": s.mgr.RemoteDevices()})
 }
 
-// handleLogs 按白名单读取日志原文，杜绝路径穿越。
-func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
-	name := r.URL.Query().Get("name")
-	switch name {
-	case "xorg", "xorg1", "xorg2", "chrome", "daemon", "app", "install":
-	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未知的日志名称: " + name})
-		return
-	}
-
-	// 从守护进程日志位置反推数据根目录，再按名称拼候选路径。
+// resolveLogPath 按名称解析日志文件的真实路径：每份日志有多个历史落点
+// （旧版本写 var-dir、新版本写 logs/），取第一个存在的候选，杜绝路径穿越。
+func (s *Server) resolveLogPath(name string) string {
 	varDir := filepath.Dir(s.mgr.LogPath())
 	logDir := filepath.Join(varDir, "logs")
 	xorgDir := filepath.Join(varDir, "xorg")
@@ -485,21 +507,50 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 			filepath.Join(varDir, f),
 		}
 	}
-
-	path := ""
 	for _, p := range candidates {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			path = p
-			break
+			return p
 		}
 	}
+	return ""
+}
+
+// handleLogList 返回全部日志的元信息（存在与否、大小、更新时间）。
+// 面板日志页据此渲染文件列表——一眼看出哪份日志在涨、哪份还没产生。
+func (s *Server) handleLogList(w http.ResponseWriter, r *http.Request) {
+	out := make([]map[string]any, 0, len(logCatalog))
+	for _, it := range logCatalog {
+		entry := map[string]any{
+			"name": it.Name, "title": it.Title,
+			"exists": false, "size": int64(0), "mtime": int64(0),
+		}
+		if p := s.resolveLogPath(it.Name); p != "" {
+			if st, err := os.Stat(p); err == nil {
+				entry["exists"] = true
+				entry["size"] = st.Size()
+				entry["mtime"] = st.ModTime().Unix()
+			}
+		}
+		out = append(out, entry)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleLogs 按白名单读取日志原文。
+// 默认回传末尾 logTailBytes；?tail=NNN（KB，8~2048）临时调大；
+// ?download=1 时流式回传全文并按附件下载（不占面板内存）。
+func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	if _, ok := logTitle(name); !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "未知的日志名称: " + name})
+		return
+	}
+
+	path := s.resolveLogPath(name)
 	if path == "" {
 		http.Error(w, "日志文件不存在", http.StatusNotFound)
 		return
 	}
-
-	// 只回传末尾一段：app.log 可能几十上百 MB，整份塞进 <pre> 会把浏览器
-	// 主线程卡死（面板直接崩溃）。192KB 约 2000 行，足够定位问题。
 	st, err := os.Stat(path)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("读取日志信息失败: %v", err)})
@@ -512,10 +563,33 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
+	// 全文下载：流式拷贝，浏览器走下载对话框，不经过 <pre>，不卡面板。
+	if r.URL.Query().Get("download") == "1" {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition",
+			fmt.Sprintf("attachment; filename=%s-%s.log", name, time.Now().Format("20060102-150405")))
+		_, _ = io.Copy(w, f)
+		return
+	}
+
+	tailKB := int64(logTailBytes / 1024)
+	if v := r.URL.Query().Get("tail"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			tailKB = n
+		}
+	}
+	if tailKB < 8 {
+		tailKB = 8
+	}
+	if tailKB > 2048 {
+		tailKB = 2048
+	}
+	tailBytes := tailKB * 1024
+
 	size := st.Size()
 	start := int64(0)
-	if size > logTailBytes {
-		start = size - logTailBytes
+	if size > tailBytes {
+		start = size - tailBytes
 	}
 	if start > 0 {
 		if _, err := f.Seek(start, io.SeekStart); err != nil {
@@ -523,7 +597,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	data, err := io.ReadAll(io.LimitReader(f, logTailBytes))
+	data, err := io.ReadAll(io.LimitReader(f, tailBytes))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("读取日志失败: %v", err)})
 		return
@@ -538,9 +612,10 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Log-Size", fmt.Sprintf("%d", size))
 	w.Header().Set("X-Log-Truncated", fmt.Sprintf("%d", boolToInt(start > 0)))
+	w.Header().Set("X-Log-Tail", fmt.Sprintf("%d", tailKB))
 	if start > 0 {
 		fmt.Fprintf(w, "……（日志共 %.1f MB，这里只显示最后 %d KB）\n\n",
-			float64(size)/1048576, logTailBytes/1024)
+			float64(size)/1048576, tailKB)
 	}
 	w.Write(data)
 }
