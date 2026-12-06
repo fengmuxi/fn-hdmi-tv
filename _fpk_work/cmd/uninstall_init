@@ -1,5 +1,21 @@
 #!/bin/bash
 # 卸载前：确保投屏进程已停止，避免残留进程占用显卡。
 LOG_FILE="${TRIM_PKGVAR}/install.log"
-echo "$(date '+%Y-%m-%d %H:%M:%S') - 卸载前清理" >> "${LOG_FILE}"
+
+log_msg() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "${LOG_FILE}"
+}
+
+log_msg "卸载前清理：停止 hdmi-tv 守护进程"
+
+# uninstall_init 与 cmd/main 在同一目录。先走正常的 stop，让守护进程有序回收
+# Xorg/Chromium；即使 stop 失败也继续卸载，避免因为残留进程把卸载卡住。
+CMD_DIR="$(dirname "$0")"
+if [ -x "${CMD_DIR}/main" ]; then
+  if ! "${CMD_DIR}/main" stop >> "${LOG_FILE}" 2>&1; then
+    log_msg "警告：停止守护进程返回非 0，继续卸载"
+  fi
+else
+  log_msg "提示：未找到 ${CMD_DIR}/main，跳过主动停止"
+fi
 exit 0

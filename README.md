@@ -168,11 +168,17 @@ python pack_fpk.py "Xorg 配置加 XkbDisable 修复键盘初始化；面板移�
 | 阶段 | 脚本 | 动作 |
 |---|---|---|
 | 安装前 | `install_init` | 预检 DRM 节点、HDMI 接口状态、输入设备（只记录不修改系统） |
-| 安装后 | `install_callback` | 建运行目录、运行时自检、把运行用户加进 input 组、修正虚拟终端权限（`/dev/tty*` 0620→0660 + udev 规则固化）、写初始 `config.json`、以 `--apply-install-config` 把向导值（账号/密码/分辨率/缩放/自动启动）写入配置 |
+| 安装后 | `install_callback` | 建运行目录、运行时自检、把运行用户加进 input 组、修正虚拟终端权限（`/dev/tty*` 0620→0660 + udev 规则固化）、写初始 `config.json`；已有配置时安装向导默认保留，选择「使用向导值重新配置」才以 `--apply-install-config` 覆盖账号/密码/分辨率/缩放/自动启动 |
 | 启动 | `main start` | 拉起守护进程 `bin/hdmi-tv --app-dest --var-dir --tmp-dir`，维护 PID 文件，**等到 `app.sock` 就绪才算启动成功** |
 | 停止 | `main stop` | SIGTERM 有序停止（守护进程内先 Stop 投屏链路），超时补 SIGKILL |
 | 设置变更 | `config_callback` | 再次 `--apply-install-config` 写向导值 |
-| 卸载 | `uninstall_callback` | 删除 udev 规则、`/dev/tty*` 还原 0620 |
+| 卸载前 | `uninstall_init` | 先调 `main stop` 有序停止守护进程与 Xorg/Chromium |
+| 卸载 | `uninstall_callback` | 删除 udev 规则、`/dev/tty*` 还原 0620；按卸载向导 `wizard_delete_data` 决定是否清理应用数据 |
+
+卸载向导默认选择「保留现有文件」：`config.json`（含账号/密码/登录令牌）、`chrome-profile/`、日志都会留在
+`${TRIM_PKGVAR}`；只有显式选择「清除所有应用数据（不可恢复）」才会删除。重新安装时安装向导仍然会显示，
+默认选择「保留现有配置」，不会用向导默认值覆盖旧配置；如需改分辨率/缩放/账号等，在向导里选择
+「使用向导值重新配置」后填写即可。
 
 ### 5.3 守护进程两种模式（`cmd/hdmi-tv/main.go`）
 
@@ -246,13 +252,13 @@ bin/hdmi-tv --apply-install-config --username admin --password ... \
 | `httpPort` / `httpsPort` / `useHttps` | 5666 / 5667 / false | 飞牛 Web 访问参数 |
 | `resolution` / `refreshRate` | `1920x1080` / 60 | 输出分辨率；刷新率 0=显示器默认 |
 | `scaleFactor` | 1.0 | 页面缩放：`1.0`=与电脑一致的桌面布局；`1.2~1.5`=电视字号优先，网站会切窄屏布局；通过设备像素比模拟实现 |
-| `fullscreen` | true | Chromium 全屏 |
+| `fullscreen` | true | Chromium 无界面全屏（`--kiosk`：不渲染工具栏/书签栏，鼠标移到顶部也不会浮出浏览器 UI；关掉则用普通窗口） |
 | `username` / `password` / `autoLogin` | 空/空/true | 飞牛账号密码，自动登录 |
 | `savedToken` / `savedTokenAt` | — | 登录令牌缓存（不参与面板展示） |
 | `savedCookies` | — | 浏览器 Cookie 快照，启动时优先恢复；保活巡检自动写入，总览页「保存登录状态」可立即保存 |
 | `remoteDevice` / `remoteGrab` | 空（自动识别）/ true | 遥控器设备与抓取 |
 | `cursorSpeed` / `pointerSpeed` | 24 / 1.6 | 方向键每步像素 / 鼠标灵敏度倍数 |
-| `audioEnabled` / `audioDevice` / `audioVolume` | true / `auto` / 100 | HDMI 声音开关、输出设备（auto=优先已连接 HDMI）、音量 |
+| `audioEnabled` / `audioDevice` / `audioVolume` | true / `auto` / 100 | HDMI 声音开关、输出设备（auto=优先已连接 HDMI）、音量。设置页把这三项分两段：「音量 + 试听」拖动即生效并写回配置；开关与设备归「保存设置」管辖，运行中保存会自动重启投屏一次使其生效 |
 | `autoStart` | false | 应用启动时自动开始投屏 |
 | `keepAlive` | true | 页面异常时自动恢复 |
 | `previewMode` | `auto` | 模拟预览：`auto` 未接 HDMI 时启用 / `on` 强制 / `off` 关闭 |
@@ -272,8 +278,12 @@ bin/hdmi-tv --apply-install-config --username admin --password ... \
 3. **遥控器不可用**：需要 `input` 组（安装时自动 `usermod -aG input`）；系统没有
    input 组时需在面板设置里手动指定 `/dev/input/eventN`。
 4. **启动失败时看什么**：面板「上次启动尝试」直接摊开 2 次 Xorg 尝试的结果与日志尾；
-   完整日志在「日志」卡片（`xorg`/`xorg1`/`xorg2`/`chrome`/`daemon`/`app`/`install`）。
-   日志接口只回传末尾 192KB（打开自动定位到最新一行），大文件不会把浏览器卡死。
+   完整日志在「日志」页——以文件列表形式展示全部 7 份日志（名称/大小/更新时间/查看/下载）。
+   查看器带 **ERROR/WARN 级别着色**、级别与关键字过滤（浏览器/Xorg 是原生日志无级别标记，
+   级别下拉自动禁用）、刷新与「下载全文」（`/api/logs?name=x&download=1` 流式回传，
+   浏览器走下载对话框不占面板内存）；`?tail=NNN`（KB，8~2048）可临时调大回传量。
+   **维护**：`app.log` 超过 8MB 由 logger 自动轮转保留一份 `.1`；`chrome/xorg/install`
+   日志跨启动追加，守护进程启动时把超过 16MB 的归档为 `.1`——不会再无限增长。
 5. **鼠标指针偏移**：1.0.11 已修复——虚拟光标红圈坐标除以根节点实际 zoom，
    与 CDP 真实点击落点重合；iframe 内坐标改用 clientX/Y + frame 偏移。
 6. **核心键盘初始化失败（缺 xkbcomp）**：无头 NAS 上没装 `xkeyboard-config`，
@@ -303,6 +313,23 @@ bin/hdmi-tv --apply-install-config --username admin --password ... \
    右边和下边各被裁掉约 17%~20%。现在改用 CDP 设备像素比模拟
    （`Emulation.setDeviceMetricsOverride`）：CSS 视口 = 物理像素 ÷ 缩放，`vw` 不再溢出、
    整屏铺满；`scaleFactor=1` 会清除模拟恢复原生渲染。
+9. **接了 HDMI 仍然没有声音**：这条链路上有两层独立的根因，都要过了才出声——
+   - **权限层（1.0.53 修复）**：`/dev/snd/*` 是 `root:audio 0660`，而运行用户 `hdmitv` 在
+     1.0.52 及之前的 `config/privilege`/安装脚本里**根本没有加入 audio 组**——Chromium 连
+     `controlC0` 都打不开，ALSA 配置写得再对也没用。1.0.53 起 `privilege` 带 `audio` 组，
+     安装/升级回调还会幂等补组；已装环境手动执行 `sudo usermod -aG audio hdmitv` 后重启应用。
+   - **配置层**：`ALSA_CONFIG_PATH` 是**替代**系统 `alsa.conf` 的语义（官方文档明确），一旦
+     设置，系统配置里 `pcm.hw` 等基础定义全部丢失，`asound.conf` 中 `slave.pcm "hw:0,3"`
+     会被当成未知 PCM，chrome.log 里表现为 `ALSA lib ... Unknown PCM hw:0,3` 与
+     `PcmOpen: hdmiout, No such file or directory`。现在生成的 `asound.conf` 首行会
+     include 系统主配置（`/usr/share/alsa/alsa.conf` 或 `/etc/alsa/alsa.conf`，存在才写）。
+   - **同批加固**：自动选设备改为**按 device 匹配 ELD**（一张 HDMI 卡常有多个 PCM，只有接了
+     显示器那个的 ELD 有效；旧逻辑只看「该卡有任一 ELD」，多 PCM 时会选错）；音量/静音对
+     前 3 个控件都执行一遍（音量控件与 `Playback Switch` 常常是两个）。
+   - **验证**：面板「环境自检」新增「声音输出」项（选中设备、ELD、`asound.conf` 是否 include、
+     `/dev/snd` 权限）；点「播放测试音」后看 `app.log`，出现
+     「测试音确认从 hw:N,M 输出（PCM state=RUNNING）」即端到端证据，出现
+     「声卡 PCM 状态 … 不是 RUNNING」则声音没送到声卡。
 
 ## 八、模拟预览（未接 HDMI 时在前端看画面）
 
@@ -335,6 +362,17 @@ Xorg 仍可起来，画面照样渲染。`xorg.conf` 会写入与 `resolution` �
   1001×744 与 834×620；鼠标悬停帧率处还能看到截图/视口比。
   低/标准档用 `clip` 降分辨率时，裁剪坐标带上当前 `scrollX/scrollY`——`clip` 用文档坐标，
   页面滚动后若仍写 `0,0` 会采到视口外的空白，表现为「顶部被裁、光标却越界」。
+- **预览与 HDMI 的差异**：预览是 CDP 截图，天然不含浏览器 UI 和 X 原生指针；HDMI 端是真实 Xorg 画面。
+  为此启动时用 XFixes `HideCursor` 对 root 隐藏原生指针（页面脚本再注入 `cursor:none` 兜底），
+  Chromium 用 `--kiosk` + `--disable-features=Translate,TranslateUI,...` + `--lang=zh-CN`
+  去掉工具栏与翻译气泡。若电视上仍看到黑箭头或翻译图标，先查 `app.log` 里
+  「已隐藏 X 原生鼠标指针 / 隐藏原生鼠标指针失败」两行。
+- **物理鼠标 = 红圈**：原生箭头始终隐藏，红圈是唯一光标。物理鼠标的位移由 Xorg 自己驱动指针，
+  本应用每 60ms 用 `QueryPointer` 读 X 指针坐标（屏幕像素 ÷ 页面缩放）把红圈挪到同一位置；
+  不在 evdev 层累加，因为那样红圈按应用灵敏度走、X 指针按系统加速走，页面 hover 与红圈会错位。
+  鼠标按键仍走 CDP 注入，落点正好是红圈。红圈静止 3 秒自动隐藏，任何操作（遥控器/触控板/鼠标）都会重新画出。
+  启动时首次拿到视口尺寸会把 X 指针 `WarpPointer` 到红圈所在的画面中心——否则指针对从左上角起步，
+  用户第一次动鼠标时红圈会「跳」过去而不是就地接管。
 - **黑屏兜底**：CDP 偶发返回纯黑帧（页面尚未绘制/合成器未出图）时丢弃并短暂等待重取一次，
   不用黑帧覆盖上一帧好画面；日志按 5s 节流记「预览截图是黑屏」。
 - **停止语义**：`POST /api/preview/stop` 清空服务端缓存帧与序号；`POST /api/preview/frame`

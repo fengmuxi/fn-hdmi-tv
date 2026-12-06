@@ -4,35 +4,39 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "把飞牛 NAS 的主界面直接输出到 HDMI 显示器或电视。<br/>应用会自带 Xorg 与 Chromium 运行时，无需改动系统环境。<br/><br/>请确认：<br/>1. 主板 HDMI 接口已用线缆连接到显示器/电视，且显示器已开机；<br/>2. 已插入 USB 红外接收器或蓝牙遥控器（用于方向键与确认键操作）。"
+        "helpText": "把飞牛 NAS 的主界面直接输出到 HDMI 显示器或电视。<br/>应用会自带 Xorg 与 Chromium 运行时，无需改动系统环境。<br/><br/>请确认：<br/>1. 主板 HDMI 接口已用线缆连接到显示器/电视，且显示器已开机；<br/>2. 已插入 USB 红外接收器或蓝牙遥控器（用于方向键与确认键操作）。<br/><br/>覆盖安装/重装时默认保留现有配置；需要重新配置请选择下方「使用向导值重新配置」。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_keep_config",
+        "label": "配置处理（覆盖安装/重装时）",
+        "initValue": "true",
+        "options": [
+          {
+            "label": "保留现有配置（推荐；首次安装会自动使用下方设置）",
+            "value": "true"
+          },
+          {
+            "label": "使用下方向导值重新配置",
+            "value": "false"
+          }
+        ]
       },
       {
         "type": "text",
         "field": "wizard_username",
-        "label": "飞牛账号",
-        "initValue": "admin",
-        "rules": [
-          {
-            "required": true,
-            "message": "请输入飞牛账号"
-          }
-        ]
+        "label": "飞牛账号（首次安装建议填写；留空保留原值）",
+        "initValue": ""
       },
       {
         "type": "password",
         "field": "wizard_password",
-        "label": "飞牛密码（用于自动登录投屏页面）",
-        "rules": [
-          {
-            "required": true,
-            "message": "请输入飞牛密码"
-          }
-        ]
+        "label": "飞牛密码（留空保留原密码；首次安装可稍后在面板填写）"
       },
       {
         "type": "select",
         "field": "wizard_resolution",
-        "label": "输出分辨率",
+        "label": "输出分辨率（选择重新配置时生效）",
         "initValue": "1920x1080",
         "options": [
           {
@@ -60,7 +64,7 @@
       {
         "type": "text",
         "field": "wizard_scale",
-        "label": "页面缩放（电视观看建议 1.2 ~ 1.5）",
+        "label": "页面缩放（选择重新配置时生效，电视观看建议 1.2 ~ 1.5）",
         "initValue": "1.2",
         "rules": [
           {
@@ -72,7 +76,7 @@
       {
         "type": "switch",
         "field": "wizard_autostart",
-        "label": "应用启动时自动开始投屏",
+        "label": "应用启动时自动开始投屏（选择重新配置时生效）",
         "initValue": "false"
       },
       {

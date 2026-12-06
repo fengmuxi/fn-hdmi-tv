@@ -1,0 +1,27 @@
+[
+  {
+    "stepTitle": "卸载 HDMI 投屏",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "卸载时可以保留现有配置和登录状态，重新安装后无需再次填写账号、分辨率等设置。<br/><br/>如果选择删除数据，将同时删除 config.json、登录令牌、日志、Chromium 登录配置等，且不可恢复。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_delete_data",
+        "label": "数据处理方式",
+        "initValue": "false",
+        "options": [
+          {
+            "label": "保留现有文件（推荐，重新安装后配置仍在）",
+            "value": "false"
+          },
+          {
+            "label": "清除所有应用数据（不可恢复！！！）",
+            "value": "true"
+          }
+        ]
+      }
+    ]
+  }
+]

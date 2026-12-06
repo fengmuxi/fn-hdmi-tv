@@ -34,7 +34,7 @@ gofmt -l ./cmd ./internal   # 无输出
 | `internal/` 其余 | `logger` 分级日志、`config` config.json、`audio` ALSA/ELD、`cdp` 手写 WebSocket+CDP、`fnos` 飞牛登录（md5+nonce+SignAuthx）、`remote` evdev 遥控、`x11` 裸 X11+RandR、`web` 控制面板（unix socket + 内嵌 `panel.html`） | `web` 的 API 路由与 `panel.html` 前端约定成对，改路由必须同步前端 |
 | `_fpk_work/` | **唯一权威打包源**：`manifest`、生命周期脚本 `cmd/`、`config/privilege`、`wizard/`、`ui/`、图标、二进制 `bin/hdmi-tv`、`app.tgz`、`runtime/`（Xorg/Chromium/字体/amixer）、`runtime_xkbcomp/`（1.0.17 真 xkbcomp 全套 + `deploy.sh`） | `pack_fpk.py` 与 `scripts/build_fpk.py` 都直接读它；更新脚本/运行时内容时**只改这里**。历史参考副本 `fpk/` 已删除 |
 | `_fpk_src/hdmi-tv/` | `pack_fpk.py` 组装出的 fnpack 源目录，**每次打包会被删掉重建** | 不要手工改，改动放 `_fpk_work` |
-| `dist/` | 发布产物 `hdmi-tv_<版本>_x86.fpk`，旧版本全部保留 | 不要删旧版本；它只提供 changelog 历史基线，**不决定版本号**（版本唯一来源 = `tools/version.txt`，当前 `1.0.52`） |
+| `dist/` | 发布产物 `hdmi-tv_<版本>_x86.fpk`，旧版本全部保留 | 不要删旧版本；它只提供 changelog 历史基线，**不决定版本号**（版本唯一来源 = `tools/version.txt`，当前 `1.0.69`） |
 | `tools/fnpack.exe` | 官方 fnpack 1.2.3，打包用 | 保持可用；`pack_fpk.py` 依赖它 |
 | `tools/note*.txt` | 出包说明**临时文件**（长中文经 cmd 传参会被截断时才写，用完即删） | 已加入 `.gitignore`，不要入库；changelog 历史从 dist 旧包或 `tools/changelog.txt` 读，不依赖这些文件 |
 | `scripts/version.py` | 版本维护 CLI：`show` / `bump [patch\|minor\|major]` / `set X.Y.Z` / `check` | **每次打包前**用它把版本改到目标值（本地打包与 git 发布打包都要）；打包脚本只读不写回 |
@@ -70,6 +70,11 @@ python pack_fpk.py tools/note_tmp.txt
 - note 结尾的句号脚本会处理；
 - 校验失败脚本会 `sys.exit`，包不会进 dist，**不得手动绕过**；
 - 若往包里加新运行时文件，参考 1.0.17 xkbcomp 的做法（`_fpk_work/runtime_xkbcomp/` + 在 `assemble()` 里并入 `app/runtime/`）。
+- **卸载保留数据约定**：`_fpk_work/wizard/uninstall` 的 `wizard_delete_data` 默认必须是字符串 `"false"`；
+  `uninstall_callback` 只在值等于 `"true"` 时清理 `TRIM_PKGVAR`/`TRIM_PKGHOME`。
+  安装向导 `wizard/install` 中的 `wizard_keep_config` 默认 `"true"`：已有 `config.json` 时保留旧配置；
+  只有用户选择「使用向导值重新配置」（值为 `"false"`）才应用账号/密码/分辨率/缩放/自动启动。
+  三个向导/脚本分支必须联动，不能只加向导不加 `install_callback` 判断。
 
 ## 4.1 GitHub Actions 自动构建 / 发布
 
@@ -109,7 +114,7 @@ python pack_fpk.py tools/note_tmp.txt
    不要删 wrapper 标识逻辑。
 3. **指针 zoom 偏移**（1.0.11 修复）：虚拟光标坐标要除以根节点实际 zoom；iframe 内用 clientX/Y + frame 偏移。
    改 `pointer.go`/`keymap.go`/`keepalive.go` 注入 JS 时保持该修复。
-4. 权限组：运行用户需属 `video/tty/input`（`_fpk_work/config/privilege` 声明）；遥控器需 input 组。
+4. 权限：privilege `run-as: root`（飞牛官方支持的 root 模式；username/groupname 保持 hdmitv 作为数据身份，**绝不能写成 root**，否则安装器创建已存在用户报错）。root 下设备/TTY/声卡权限不受限；回退 package 模式时靠 `join-groups video/tty/audio/input` 与终端权限修复兜底。Xorg 日志路径按身份分流：root 传 `-logfile` 固定到 `xorg/xorgN.log`（该选项仅 root 可用），非 root 读 Xorg 默认 `$HOME/.local/share/xorg/Xorg.99.log`（stderr 非 tty 不镜像到 stdout，stdout 重定向抓不到详细日志）；root 运行 Chromium 必须带 `--no-sandbox`。
 5. 启动失败排障入口：面板「上次启动尝试」（2 次 Xorg 尝试 + 日志尾）与「日志」卡片（xorg/xorg1/xorg2/chrome/daemon/app/install）。
 
 ## 7. 常用检查清单（改动完成后）

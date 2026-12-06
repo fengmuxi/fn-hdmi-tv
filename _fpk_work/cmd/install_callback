@@ -54,16 +54,25 @@ fi
 # config/privilege 的 join-groups —— 组不存在会让整个安装被拒绝。
 # 这里在安装时按实际情况补：系统有 input 组就把运行用户加进去，没有就写日志提示。
 RUN_USER="${TRIM_USERNAME:-hdmitv}"
-if [ "$(id -u)" = "0" ] && getent group input >/dev/null 2>&1; then
-  if command -v usermod >/dev/null 2>&1 && id "${RUN_USER}" >/dev/null 2>&1; then
-    if usermod -aG input "${RUN_USER}" 2>>"${LOG_FILE}"; then
-      log_msg "已将运行用户 ${RUN_USER} 加入 input 组，遥控器可用"
+if [ "$(id -u)" = "0" ] && command -v usermod >/dev/null 2>&1 && id "${RUN_USER}" >/dev/null 2>&1; then
+  # input：遥控器/键鼠（/dev/input/event*）。Debian 系默认没有 input 组，
+  # 所以不能写进 config/privilege 的 join-groups，只能安装期按实际情况补。
+  # audio：HDMI 声卡（/dev/snd/* 是 root:audio 0660）。运行用户不在 audio 组时
+  # Chromium 连 controlC0 都打不开，无论 ALSA 配置怎么写投屏必然无声——
+  # 这是 1.0.52 及之前「接了 HDMI 仍没有声音」的第二层根因。
+  for grp in input audio; do
+    if getent group "$grp" >/dev/null 2>&1; then
+      if usermod -aG "$grp" "${RUN_USER}" 2>>"${LOG_FILE}"; then
+        log_msg "已将运行用户 ${RUN_USER} 加入 ${grp} 组"
+      else
+        log_msg "把 ${RUN_USER} 加入 ${grp} 组失败，相关功能可能不可用"
+      fi
     else
-      log_msg "把 ${RUN_USER} 加入 input 组失败，遥控器可能不可用"
+      log_msg "系统没有 ${grp} 组：相关功能需要手动补组（见 README 排障）"
     fi
-  fi
+  done
 else
-  log_msg "系统没有 input 组：遥控器需要在应用设置里手动授权 /dev/input（见 README 排障）"
+  log_msg "非 root 或缺 usermod：跳过补组；遥控器/声音不可用时手动执行 sudo usermod -aG input,audio ${TRIM_USERNAME:-hdmitv}"
 fi
 
 # ---------------------------------------------------------------------------
@@ -188,6 +197,7 @@ install_xkbcomp
 # 3. 写入初始配置并应用向导设置
 # ---------------------------------------------------------------------------
 CONFIG_FILE="${TRIM_PKGVAR}/config.json"
+CONFIG_EXISTED=0
 
 if [ ! -f "${CONFIG_FILE}" ]; then
   cat > "${CONFIG_FILE}" <<'JSON'
@@ -214,6 +224,11 @@ if [ ! -f "${CONFIG_FILE}" ]; then
   "debug": false
 }
 JSON
+else
+  # 卸载时选择「保留现有文件」后重装，config.json（含登录令牌）已经存在。
+  # 安装向导默认选「保留」，但用户仍可在向导里选择「使用向导值重新配置」。
+  CONFIG_EXISTED=1
+  log_msg "检测到已有配置，安装向导将默认保留现有设置"
 fi
 
 # 应用向导值。向导字段名即环境变量名。
@@ -223,7 +238,12 @@ CONFIG_RESOLUTION="${wizard_resolution:-}"
 CONFIG_SCALE="${wizard_scale:-}"
 CONFIG_AUTOSTART="${wizard_autostart:-}"
 
-if [ -x "${APPDEST}/bin/hdmi-tv" ] && { [ -n "${CONFIG_USERNAME}" ] || [ -n "${CONFIG_RESOLUTION}" ]; }; then
+# 已有配置时默认保留；只有用户在安装向导里明确选择「使用向导值重新配置」
+# （wizard_keep_config=false）才应用下方字段。首次安装没有旧配置，照常应用向导值。
+# 这样重装时不需要重新填密码，想改分辨率/缩放也仍然可以在向导里改。
+if [ "${CONFIG_EXISTED}" = "1" ] && [ "${wizard_keep_config:-true}" != "false" ]; then
+  log_msg "已有配置且选择保留，安装向导值不会覆盖现有设置"
+elif [ -x "${APPDEST}/bin/hdmi-tv" ] && { [ -n "${CONFIG_USERNAME}" ] || [ -n "${CONFIG_PASSWORD}" ] || [ -n "${CONFIG_RESOLUTION}" ] || [ -n "${CONFIG_SCALE}" ] || [ -n "${CONFIG_AUTOSTART}" ]; }; then
   "${APPDEST}/bin/hdmi-tv" --apply-install-config \
     --username "${CONFIG_USERNAME}" \
     --password "${CONFIG_PASSWORD}" \

@@ -1,7 +1,7 @@
 {
   "defaults":
   {
-    "run-as": "package"
+    "run-as": "root"
   },
   "username": "hdmitv",
   "groupname": "hdmitv",
@@ -9,6 +9,7 @@
   [
     "video",
     "tty",
+    "audio",
     "input"
   ]
 }

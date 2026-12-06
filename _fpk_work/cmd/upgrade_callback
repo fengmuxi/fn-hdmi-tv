@@ -39,6 +39,30 @@ else
   log_msg "非 root 运行，升级未修改 /dev/tty* 权限（需手动 sudo chmod 660 /dev/tty0 /dev/tty1）"
 fi
 
+# 幂等补组：老包安装的用户可能不在 audio 组（HDMI 声卡 /dev/snd 的属组，0660），
+# 不在组里 Chromium 打不开声卡、投屏必然无声；input 组同理（更老的包只补过
+# input，或 privilege 里根本没写）。这里按「组存在且用户不在」逐个补，重复执行无害。
+if [ "$(id -u)" = "0" ] && command -v usermod >/dev/null 2>&1; then
+  RUN_USER="${TRIM_USERNAME:-hdmitv}"
+  if id "${RUN_USER}" >/dev/null 2>&1; then
+    for grp in input audio; do
+      getent group "$grp" >/dev/null 2>&1 || continue
+      if id -nG "${RUN_USER}" 2>/dev/null | tr ' ' '\n' | grep -qx "$grp"; then
+        continue
+      fi
+      if usermod -aG "$grp" "${RUN_USER}" 2>>"${LOG_FILE}"; then
+        log_msg "升级补组：已将 ${RUN_USER} 加入 ${grp} 组"
+      else
+        log_msg "升级补组：把 ${RUN_USER} 加入 ${grp} 组失败"
+      fi
+    done
+  else
+    log_msg "升级补组：找不到运行用户 ${RUN_USER}，跳过"
+  fi
+else
+  log_msg "升级补组：非 root 或缺 usermod，跳过；声音/遥控不可用请手动 sudo usermod -aG input,audio ${TRIM_USERNAME:-hdmitv}"
+fi
+
 # 升级后落地 xkbcomp wrapper（与 install_callback 的 install_xkbcomp 幂等同步）：
 # 包内 Xorg（bookworm 21.1.7）启动时硬编码调 /usr/bin/xkbcomp 初始化核心键盘，
 # 无头 NAS 上缺 xkbcomp 会 fatal。1.0.16 日志实测 xorg.conf 的

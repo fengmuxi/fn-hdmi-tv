@@ -1,5 +1,6 @@
 #!/bin/bash
-# 卸载后：清理运行时数据，并把虚拟终端权限恢复成系统默认值。
+# 卸载后：恢复系统权限；应用数据按卸载向导的 wizard_delete_data 决定保留或删除。
+# 默认（false/未设置）保留 config.json、登录令牌、日志和 Chromium profile。
 LOG_FILE="${TRIM_PKGVAR}/install.log"
 
 log_msg() {
@@ -42,6 +43,43 @@ if [ "$(id -u)" = "0" ]; then
   if [ -f /usr/lib/X11/.hdmi-tv-xkb-symlink ]; then
     rm -f /usr/lib/X11/xkb /usr/lib/X11/.hdmi-tv-xkb-symlink 2>/dev/null
   fi
+fi
+
+# ---------------------------------------------------------------------------
+# 应用数据：默认保留，只有卸载向导明确选择「清除所有应用数据」才删除。
+# ---------------------------------------------------------------------------
+# fnOS 会把向导字段 wizard_delete_data 作为环境变量传给本脚本：
+#   false / 空（旧版本没有卸载向导） → 保留 config.json、登录令牌、日志、Chromium profile
+#   true                              → 用户明确要求删除，执行下面的清理
+cleanup_app_data() {
+  local dir="$1" label="$2"
+  [ -n "${dir}" ] || return 0
+  [ -d "${dir}" ] || return 0
+
+  # 只允许清理 fnOS 的应用数据/用户数据目录，防止 TRIM_* 异常时误删系统目录。
+  case "${dir}" in
+    /vol*/@appdata/*|/vol*/@apphome/*|/var/apps/*/var|/var/apps/*/home)
+      ;;
+    *)
+      log_msg "拒绝清理异常路径（${label}）: ${dir}"
+      return 1
+      ;;
+  esac
+
+  if [ -z "$(ls -A "${dir}" 2>/dev/null)" ]; then
+    log_msg "${label}为空，无需清理: ${dir}"
+    return 0
+  fi
+  find "${dir}" -mindepth 1 -delete >> "${LOG_FILE}" 2>&1
+  log_msg "已清除${label}: ${dir}"
+}
+
+if [ "${wizard_delete_data:-false}" = "true" ]; then
+  log_msg "用户选择清除应用数据"
+  cleanup_app_data "${TRIM_PKGVAR}" "应用数据目录"
+  cleanup_app_data "${TRIM_PKGHOME:-}" "用户数据目录"
+else
+  log_msg "用户选择保留应用数据，配置与登录状态保留在 ${TRIM_PKGVAR}"
 fi
 
 log_msg "卸载清理完成"
